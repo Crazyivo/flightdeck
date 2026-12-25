@@ -59,9 +59,13 @@ try {
     & $installer Uninstall
     if ($PreviousZip) {
         $previous = (Resolve-Path -LiteralPath $PreviousZip).Path
-        if ((Get-FileHash -LiteralPath $previous).Hash -ne '44e5915f3cd878c9bf0fdaaa657715ee5d002430c09df4d398ffb9562848792f') { throw 'Unknown 0.3.1 archive' }
+        switch ((Get-FileHash -LiteralPath $previous).Hash) {
+            '44e5915f3cd878c9bf0fdaaa657715ee5d002430c09df4d398ffb9562848792f' { $from = '0.3.1'; $count = 35 }
+            'cfd7017db4371bc20e7383089e505fec789af10ddf8cb25888b739fdde1cf428' { $from = '0.4.0'; $count = 37 }
+            default { throw 'Unknown previous release archive' }
+        }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)
-        $old = Join-Path $temp 'flightdeck-0.3.1-windows'
+        $old = Join-Path $temp "flightdeck-$from-windows"
         $oldInstaller = Join-Path $old 'Plugins.ps1'
         $config = Join-Path (Split-Path $root) 'opencode.jsonc'
         [IO.File]::WriteAllText($config, '{"plugins":[]}')
@@ -70,17 +74,17 @@ try {
         [IO.File]::WriteAllText((Join-Path $vector 'server.js'), 'existing')
         & $oldInstaller Install
         Expect-Conflict Install
-        Assert-Package $old 35
+        Assert-Package $old $count
         & $oldInstaller Uninstall
         & $installer Install
         Assert-Package $pack 37
         & $installer Uninstall
         & $oldInstaller Install
-        Assert-Package $old 35
+        Assert-Package $old $count
         & $oldInstaller Uninstall
         if ([IO.File]::ReadAllText($config) -ne '{"plugins":[]}' -or [IO.File]::ReadAllText((Join-Path $vector 'server.js')) -ne 'existing') { throw 'Profile changed' }
         Remove-Item -LiteralPath $vector -Recurse -Force
-        Write-Host "PASS: 0.3.1 -> $version -> 0.3.1, verified files and markers, config and unrelated plugin preserved"
+        Write-Host "PASS: $from -> $version -> $from, verified files and markers, config and unrelated plugin preserved"
     }
     if (@(Get-ChildItem -Force -LiteralPath $root).Count -ne 1 -or [IO.File]::ReadAllText((Join-Path $root 'unrelated\init.ts')) -ne 'existing') { throw 'Bad cleanup' }
     $env:XDG_CONFIG_HOME = $null

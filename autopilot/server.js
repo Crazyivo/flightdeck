@@ -23,7 +23,7 @@ const needsPlan = new Set(['shell', 'patch', 'apply_patch', 'write', 'edit', 'sw
 export default {
   id: 'autopilot',
   async setup(ctx) {
-    const runs = new Map(), links = new Map(), controller = new AbortController()
+    const runs = new Map(), links = new Map(), baselines = new Map(), controller = new AbortController()
     const directory = normalize(ctx.location.directory)
     const storageKey = 'budget:' + directory
     let settings = restoreSettings(await ctx.storage.get(storageKey))
@@ -104,6 +104,21 @@ export default {
         return { content: run.instruction() }
       },
     }))
+    // Auxiliary usage may already be in the cumulative total by the time the
+    // first context hook runs. Keep only the earliest snapshot of this turn.
+    async function beforeAuxiliary({ sessionID }) {
+      if (!owned) return
+      const session = await ctx.session.get({ sessionID }).catch(() => null)
+      if (session?.agent !== 'autopilot' || session.parentID || session.metadata?.swarmOwner ||
+          !session.tokens || normalize(session.location.directory) !== directory) return
+      const started = session.time.busy
+      if (!started || started <= (session.time.idle ?? 0) || runs.get(sessionID)?.started >= started ||
+          baselines.get(sessionID)?.started >= started) return
+      baselines.set(sessionID, { started, tokens: structuredClone(session.tokens) })
+      if (baselines.size > 64) baselines.delete(baselines.keys().next().value)
+    }
+    await ctx.session.hook('title', beforeAuxiliary)
+    await ctx.session.hook('compaction', beforeAuxiliary)
     await ctx.session.hook('context', async event => {
       const { sessionID, tools } = event
       if (!owned || event.agent !== 'autopilot') { delete tools.autopilot; return }
@@ -134,10 +149,14 @@ export default {
       if (session.agent !== 'autopilot' || !session.time.busy || normalize(session.location.directory) !== directory) { delete tools.autopilot; return }
       let run = runs.get(sessionID)
       if (!run || run.started !== session.time.busy) {
+        if (run?.started > session.time.busy) { delete tools.autopilot; return }
         if (run?.active) finish(run, 'interrupted')
         const content = event.messages?.findLast(m => m.role === 'user')?.content ?? []
         const request = content.filter(p => p.type === 'text').map(p => p.text).join(' ').slice(0, 4000)
-        run = new Run(sessionID, session.time.busy, settings, session.tokens, request)
+        const baseline = baselines.get(sessionID)
+        if (baseline?.started <= session.time.busy) baselines.delete(sessionID)
+        const initial = baseline?.started === session.time.busy ? baseline.tokens : session.tokens
+        run = new Run(sessionID, session.time.busy, settings, initial, request)
         runs.set(sessionID, run)
         changed(run)
       }
@@ -178,6 +197,7 @@ export default {
     void (async () => {
       for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
         const { type, data } = event, id = data.sessionID, run = runs.get(id) ?? links.get(id)
+        if (closed.includes(type) || endEvents.includes(type) && baselines.get(id)?.started <= event.created) baselines.delete(id)
         if (!run || event.created < run.started) continue
         if (type === 'session.step.ended' || type === 'session.usage.updated') {
           const primary = type === 'session.step.ended'
@@ -199,7 +219,7 @@ export default {
     return () => {
       controller.abort()
       for (const run of runs.values()) run.close('interrupted')
-      links.clear(); runs.clear()
+      links.clear(); runs.clear(); baselines.clear()
     }
   },
 }

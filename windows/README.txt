@@ -1,4 +1,4 @@
-FlightDeck for OpenCode 0.4.0 · Windows
+FlightDeck for OpenCode 0.4.1 · Windows
 https://github.com/Crazyivo/flightdeck
 
 Для OpenCode Desktop 2.6.7 под Windows. Интерфейс плагинов на русском.

@@ -89,7 +89,7 @@ export default {
     const root = new Project(directory, controller.signal, { rootOnly: true })
     const indexFor = run => run.suggestions ? project : root
     const runs = new Map(), links = new Map(), starts = new Map(), swarm = ctx.rpc(team)
-    const sources = new Map(), history = new History(), load = new Load()
+    const sources = new Map(), history = new History(), load = new Load(), baselines = new Map()
     function sourceFor(id) {
       const source = sources.get(id) ?? new SourceIndex(directory)
       sources.delete(id); sources.set(id, source)
@@ -328,6 +328,19 @@ export default {
         if (active(run)) notify(run.sessionID)
       }
     }
+    // Title generation can finish while the first context hooks are running.
+    // Capture usage before that request, scoped to this execution only.
+    async function beforeAuxiliary({ sessionID }) {
+      const session = await ctx.session.get({ sessionID }).catch(() => null)
+      if (!local(session) || session.metadata?.swarmOwner || !session.tokens) return
+      const started = session.time.busy
+      if (!started || started <= (session.time.idle ?? 0) || runs.get(sessionID)?.started >= started ||
+          baselines.get(sessionID)?.started >= started) return
+      baselines.set(sessionID, { started, tokens: structuredClone(session.tokens) })
+      if (baselines.size > 64) baselines.delete(baselines.keys().next().value)
+    }
+    await ctx.session.hook('title', beforeAuxiliary)
+    await ctx.session.hook('compaction', beforeAuxiliary)
     await ctx.session.hook('context', async event => {
       if (!['build', 'autopilot'].includes(event.agent)) return
       const { sessionID } = event, current = await ctx.session.get({ sessionID })
@@ -389,8 +402,10 @@ export default {
         // Reserve the turn before any asynchronous work. Concurrent context
         // hooks share preparation, but each still receives required instructions.
         query = question(event.messages)
+        const baseline = baselines.get(sessionID)
+        if (baseline?.started <= started) baselines.delete(sessionID)
         run = new Task({ sessionID, started, agent: event.agent, directory, mode: memory.mode, checks: {}, hints: [], query,
-          swarm: false, suggestions: memory.suggestions, tokens: current.tokens })
+          swarm: false, suggestions: memory.suggestions, tokens: baseline?.started === started ? baseline.tokens : current.tokens })
         run.optimize = memory.optimize; run.game = playing(query); run.interest = interest(query)
         adapt(run)
         const first = starts.get(sessionID)
@@ -508,7 +523,8 @@ export default {
             type === 'session.step.ended' ? data.assistantMessageID ?? '' : undefined)
           if (type === 'session.usage.updated') continue
         }
-        if (closed.includes(type)) sources.delete(id)
+        if (closed.includes(type)) { sources.delete(id); baselines.delete(id) }
+        if (end.includes(type) && baselines.get(id)?.started <= created) baselines.delete(id)
         // The first step may begin before the context hook has assembled a task.
         if ((!run || run.ended) && type === 'session.step.started') {
           starts.set(id, { id: data.assistantMessageID, created })
@@ -526,7 +542,7 @@ export default {
     })
     return async () => {
       controller.abort()
-      runs.clear(); links.clear(); sources.clear()
+      runs.clear(); links.clear(); sources.clear(); baselines.clear()
       await writing
     }
   },

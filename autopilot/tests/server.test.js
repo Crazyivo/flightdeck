@@ -75,6 +75,33 @@ test('one turn keeps its preset and excludes old usage; next turn gets the saved
   await h.budget('custom', 3000000); assert.equal((await h.state()).limit, 345678)
 })
 
+test('pre-context title and compaction count towards the exact cap without spending a model step', async t => {
+  const h = await setup(t), root = h.sessions.root, event = { sessionID: 'root' }
+  await h.budget('custom', 37)
+  await h.hooks.title(event)
+  root.tokens.input += 12
+  await h.hooks.compaction(event)
+  root.tokens.input += 10
+  await h.context()
+  assert.equal((await h.state()).used, 22); assert.equal((await h.state()).steps, 0)
+  assert.equal(h.stopped.length, 0)
+  await h.emit('session.usage.updated', { tokens: { input: root.tokens.input + 15 } })
+  await h.emit('session.step.ended', { assistantMessageID: 'm1', tokens: { input: 15 } })
+  assert.deepEqual(h.stopped, [{ sessionID: 'root', resume: false }])
+  const run = await h.state()
+  assert.equal(run.phase, 'limit'); assert.equal(run.used, 37); assert.equal(run.steps, 1)
+})
+
+test('aborted title capture cannot spend the next budget or restart an older execution', async t => {
+  const h = await setup(t), root = h.sessions.root
+  await h.hooks.title({ sessionID: 'root' })
+  root.tokens.input += 50; root.time.busy = 200
+  await h.context(); assert.equal((await h.state()).used, 0)
+  root.time.busy = 100
+  assert.equal((await h.context()).tools.autopilot, undefined)
+  assert.equal((await h.state()).started, 200); assert((await h.state()).active)
+})
+
 test('last custom value survives preset changes and restarts; invalid input never gets saved', async t => {
   const h = await setup(t)
   await h.budget('custom', 2_345_678)

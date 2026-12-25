@@ -529,6 +529,24 @@ test('game and quiet mode throttle work without downgrading Maximum, verificatio
   await assert.rejects(h.configure({ quiet: 'no' })); await assert.rejects(h.configure({ optimize: 42 }))
 })
 
+test('early auxiliary usage counts once, excluding earlier executions and abandoned starts', async t => {
+  const h = await setup(t), root = h.sessions.root, event = { sessionID: 'root' }
+  root.tokens = { input: 1000, cache: { read: 400 } }
+  await h.hooks.title(event)
+  root.tokens.input += 7; root.tokens.cache.read += 5
+  await h.hooks.compaction(event)
+  root.tokens.input += 15
+  await h.context()
+  assert.equal((await h.state()).run.tokens, 27)
+  await h.emit('session.usage.updated', 110, 'root', root.tokens)
+  await h.emit('session.execution.succeeded', 120)
+  assert.equal((await h.state()).history[0].tokens, 27)
+  root.time.busy = 200; await h.hooks.title(event)
+  root.tokens.input += 50; root.time.busy = 300
+  await h.context(); assert.equal((await h.state()).run.tokens, undefined)
+  root.tokens.input += 8; await h.context(); assert.equal((await h.state()).run.tokens, 8)
+})
+
 test('diagnostics and usage stay separate from check evidence and private tool output', async t => {
   const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w' }] } })
   h.sessions.root.tokens = { input: 100 }

@@ -26,9 +26,12 @@ jobs:
         shell: powershell
         run: |
           .\scripts\release.ps1
-          $previous = Join-Path $env:RUNNER_TEMP 'flightdeck-0.3.1-windows.zip'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Crazyivo/flightdeck/releases/download/v0.3.1/flightdeck-0.3.1-windows.zip' -OutFile $previous
-          .\scripts\test-install.ps1 -PreviousZip $previous
+          foreach ($release in '0.3.1','0.4.0') {
+            $file = "flightdeck-$release-windows.zip"
+            $previous = Join-Path $env:RUNNER_TEMP $file
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Crazyivo/flightdeck/releases/download/v$release/$file" -OutFile $previous
+            .\scripts\test-install.ps1 -PreviousZip $previous
+          }
       - name: Keep verified Windows package and checksum
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v6

@@ -11,7 +11,7 @@ import { setImmediate as tick } from 'node:timers/promises'
 export async function exercise(plugins) {
   const directory = await mkdtemp(path.join(tmpdir(), 'flightdeck flow '))
   const location = { directory }, agent = 'autopilot', model = { providerID: 'fixture', id: 'offline' }
-  const sessions = new Map(), hooks = new Map(), events = new EventEmitter(), dispose = []
+  const sessions = new Map(), hooks = new Map(), events = new EventEmitter(), dispose = [], interrupts = []
   const agents = { build: { id: 'build', permissions: [] } }, api = {}, tools = {}
   const hook = (name, fn) => hooks.set(name, [...(hooks.get(name) ?? []), fn])
   const emit = async (name, event) => { for (const fn of hooks.get(name) ?? []) await fn(event) }
@@ -45,13 +45,16 @@ export async function exercise(plugins) {
       },
       wait: async ({ sessionID }) => sessions.get(sessionID).reply.promise,
       context: async ({ sessionID }) => sessions.get(sessionID).messages,
-      update: async () => {}, interrupt: async () => {},
+      update: async () => {}, interrupt: async input => { interrupts.push(input) },
     },
   }
-  async function context(sessionID, text, messages = []) {
+  async function context(sessionID, text, messages = [], afterFirst) {
     const event = { agent, model, sessionID, system: [], tools: { ...tools, read: {}, glob: {}, grep: {}, shell: {}, write: {} },
       messages: [{ role: 'user', content: [{ type: 'text', text }] }, ...messages] }
-    await emit('context', event)
+    for (const [index, fn] of hooks.get('context').entries()) {
+      await fn(event)
+      if (index === 0) await afterFirst?.()
+    }
     return event
   }
   async function invoke(sessionID, tool, input, result) {
@@ -85,7 +88,15 @@ export async function exercise(plugins) {
     await api.accelerator.configure({ sessionID, mode: 'maximum' })
     await api.autopilot.budget({ preset: 'custom', tokens: 25_000_000 })
     await emit('prompt', owner)
-    await context(sessionID, request)
+    // OpenCode 2.6.7 can finish naming the chat between the two context hooks.
+    await emit('title', owner)
+    await context(sessionID, request, [], async () => {
+      const tokens = sessions.get(sessionID).tokens = { input: 12 }
+      events.emit('event', { type: 'session.usage.updated', created: 105, data: { sessionID, tokens } })
+      await tick()
+    })
+    assert.equal((await api.autopilot.state(owner)).run.used, 12)
+    assert.equal((await api.accelerator.state(owner)).run.tokens, 12)
     await call('autopilot', { action: 'plan', plan: ['Исправить расчёт', 'Запустить тесты'] })
     const messages = []
     for (let i = 0; i < 2; i++) {
@@ -124,10 +135,31 @@ export async function exercise(plugins) {
     const { run, history, pairs } = await api.accelerator.state(owner)
     const { run: pilot } = await api.autopilot.state(owner)
     assert.equal(run.review, 'passed'); assert.equal(run.complete, true); assert.equal(run.pressure, 'game')
-    assert.equal(run.cacheHits, 1); assert.equal(run.elapsed, 150); assert.equal(run.tokens, 130)
+    assert.equal(run.cacheHits, 1); assert.equal(run.elapsed, 150); assert.equal(run.tokens, 142)
     assert.equal(history[0].checked, 1); assert.deepEqual(pairs, [['cart.js', 'tax.js']])
     assert.equal(pilot.phase, 'passed'); assert.equal(pilot.limit, 25_000_000)
     assert.equal(pilot.members, 1); assert.equal(pilot.team, 30); assert.equal(pilot.used, run.tokens)
+
+    // The same chat starts with its previous cumulative total. Compaction alone
+    // can spend a small new budget before the first primary request is built.
+    const chat = sessions.get(sessionID)
+    chat.time = { idle: 250, busy: 300 }
+    await api.autopilot.budget({ preset: 'custom', tokens: 9 })
+    await emit('prompt', owner)
+    await emit('compaction', owner)
+    chat.tokens = { ...chat.tokens, reasoning: 3, cache: { read: 4, write: 2 } }
+    const limited = await context(sessionID, 'Проверь расчёт')
+    assert.deepEqual(Object.keys(limited.tools), [])
+    for (const created of [305, 306]) {
+      events.emit('event', { type: 'session.usage.updated', created, data: { sessionID, tokens: chat.tokens } })
+    }
+    events.emit('event', { type: 'session.execution.interrupted', created: 310, data: owner })
+    await tick()
+    assert.deepEqual(interrupts, [{ sessionID, resume: false }])
+    const second = (await api.autopilot.state(owner)).run
+    assert.equal(second.phase, 'limit'); assert.equal(second.active, false)
+    assert.equal(second.steps, 0); assert.equal(second.members, 0); assert.equal(second.used, 9)
+    assert.equal((await api.accelerator.state(owner)).run.tokens, second.used)
   } finally {
     for (const cleanup of dispose.reverse()) await cleanup()
     await rm(directory, { recursive: true, force: true })

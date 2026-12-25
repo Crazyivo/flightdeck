@@ -6,3 +6,6 @@ import { exercise } from './flow.mjs'
 
 test('Maximum, AutoPilot and Swarm share a quiet turn and reject an incomplete second opinion', () =>
   exercise([accelerator, autopilot, swarm]))
+
+test('reversing the accounting hooks preserves title, worker and next-turn compaction charges', () =>
+  exercise([autopilot, accelerator, swarm]))

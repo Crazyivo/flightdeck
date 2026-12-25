@@ -1,6 +1,6 @@
 id = "accelerator"
 name = "Accelerator"
-version = "0.3.0"
+version = "0.3.1"
 contract = "1.22"
 entry = "init.ts"
 description = "Память проекта, поиск функций, диагностика и сравнение режимов в Build и AutoPilot. Тихий режим ограничивает нагрузку Swarm."
