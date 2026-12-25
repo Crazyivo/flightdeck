@@ -1,8 +1,8 @@
 export type Tokens = {
-  input: number
-  output: number
-  reasoning: number
-  cache: { read: number; write: number }
+  input?: number
+  output?: number
+  reasoning?: number
+  cache?: { read?: number; write?: number }
 }
 
 export type Step = {
@@ -20,16 +20,17 @@ export type ModelRow = {
 }
 
 export function total(t: Tokens) {
-  return t.input + t.output + t.reasoning + t.cache.read + t.cache.write
+  return (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0)
 }
 
 export function hitRate(t?: Tokens) {
-  if (!t) return "—"
-  const input = t.input + t.cache.read + t.cache.write
+  if (t?.input == null || t.cache?.read == null) return "—"
+  const input = t.input + t.cache.read + (t.cache.write ?? 0)
   return input > 0 ? Math.round(100 * t.cache.read / input) + "%" : "—"
 }
 
-export function grouped(n: number) {
+export function grouped(n?: number) {
+  if (n == null) return "—"
   const digits = String(Math.round(n))
   let result = ""
   for (let i = 0; i < digits.length; i++) {
@@ -95,11 +96,12 @@ export function calendar(now: number, offsetSeconds: (ms: number) => number) {
 export function measure(step: Step) {
   const { tokens, time } = step
   if (!tokens || !time?.streamed) return
-  const count = tokens.output + tokens.reasoning
+  const reasoning = tokens.reasoning ?? 0
+  const count = (tokens.output ?? 0) + reasoning
   if (count <= 0) return
   const elapsed = time.streamed - (time.firstToken ?? time.streamed)
   let visible = 0
-  if (tokens.reasoning) {
+  if (reasoning) {
     for (const part of step.content ?? []) {
       if (part.type === "reasoning") visible += part.text?.length ?? 0
     }
@@ -107,7 +109,7 @@ export function measure(step: Step) {
   // A buffered burst (e.g. 200 tokens delivered in 80 ms) measures delivery, not decoding.
   // For sub-quarter-second bursts over 500 tok/s use the end-to-end estimate instead.
   const burst = elapsed < 250 && count * 1000 > elapsed * 500
-  const estimated = elapsed <= 0 || burst || count > elapsed * 3 || visible < tokens.reasoning
+  const estimated = elapsed <= 0 || burst || count > elapsed * 3 || visible < reasoning
   const ms = estimated ? time.streamed - time.created : elapsed
   if (ms > 0) return { count, ms, value: count * 1000 / ms, estimated }
 }

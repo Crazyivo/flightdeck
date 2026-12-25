@@ -49,28 +49,33 @@ test('individual and group requests resume completed workers; pending requests m
   })
   room.add([task('api'), task('web'), { ...task('qa'), role: 'QA' }])
   await room.wait(signal, 0, true)
-  assert.deepEqual(room.post('qa', '@role:разработчик', 'fix'), ['api', 'web'])
+  assert.deepEqual(room.post('qa', '@role:разработчик', 'fix'), { sent: ['api', 'web'] })
   room.post('user', '@api', 'one')
   room.post('qa', 'api', 'two')
   await room.wait(signal, 0, true)
   assert.deepEqual(calls.slice(3), [['api', 'fix'], ['web', 'fix'], ['api', 'one', 'two']])
-  assert.deepEqual(room.post('web', '@all', 'review'), ['api', 'qa', 'core'])
+  assert.deepEqual(room.post('web', '@all', 'review'), { sent: ['api', 'qa', 'core'], boardOnly: true })
+  assert.deepEqual(room.post('core', 'api', 'FYI', false), { sent: ['api'], boardOnly: true })
+  assert.equal(room.busy, false)
+  assert.equal(calls.length, 6)
   assert.throws(() => room.post('web', '@web', 'self'))
   await room.wait(signal, 0, true)
   assert.equal(room.listeners.size, 0)
 })
 
-test('peer review loops are bounded and failures reach the board', async () => {
+test('peer review loops hand unanswered requests to the coordinator without losing results', async () => {
   const room = team(async (room, p) => {
     const other = p.name === 'a' ? 'b' : 'a'
     await Promise.resolve()
-    if (room.people.find(q => q.name === other).state !== 'error') room.post(p.name, other, 'again')
+    room.post(p.name, other, 'again')
     return 'ok'
   })
   room.add([task('a'), task('b')])
   await room.wait(signal, 0, true)
-  assert.ok(room.turns <= 10)
-  assert.ok(room.posts.some(p => p.kind === 'error' && p.to.includes('core')))
+  assert.equal(room.turns, 10)
+  assert.ok(room.people.every(p => p.state === 'done' && p.result.text === 'ok' && !p.inbox.length))
+  assert.ok(!room.posts.some(p => p.kind === 'error'))
+  assert.ok(room.posts.some(p => p.kind === 'handoff' && p.to.includes('core') && p.text.includes('again')))
 })
 
 test('stop and kill wake waiters, cancel running work, and discard late results', async () => {
@@ -118,15 +123,81 @@ test('wake a waiting coordinator for peer questions, but not unrelated traffic',
   room.stop()
 })
 
-test('the global budget bounds independent follow-ups and failed workers can be replaced', async () => {
+test('nine successful workers stay done when the coordinator runs out of follow-ups', async () => {
   const room = team()
   room.add(Array.from('abcdefghi', name => task(name)))
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     await room.wait(signal, 0, true)
     room.post('core', 'all', 'review')
   }
+  await room.wait(signal, 0, true)
+  const cursor = room.posts.length
+  const receipt = room.post('core', 'all', 'check integration')
   assert.equal(room.turns, 27)
-  assert.ok(room.people.every(p => p.state === 'error'))
+  assert.equal(room.read().followUpsLeft, 0)
+  assert.equal(room.busy, false)
+  assert.deepEqual(receipt, { sent: [], deferred: Array.from('abcdefghi'), forwardedTo: 'core' })
+  assert.ok(room.people.every(p => p.state === 'done' && p.result.text === p.name && !p.inbox.length))
+  const page = room.read(cursor)
+  assert.equal(page.posts.length, 1)
+  assert.equal(page.posts[0].kind, 'handoff')
+  assert.match(page.posts[0].text, /check integration/)
+})
+
+test('the last follow-up can merge pending messages without starving late initial assignments', async () => {
+  const calls = []
+  let release
+  const room = team(async (_, p, inputs) => {
+    calls.push([p.name, ...inputs.map(x => x.text)])
+    if (p.name === 'a' && p.turns === 4) await new Promise(resolve => { release = resolve })
+    return p.name
+  })
+  room.add(Array.from('abcde', n => task(n)))
+  await room.wait(signal, 0, true)
+  for (let i = 0; i < 2; i++) {
+    room.post('core', 'all', 'round ' + i)
+    await room.wait(signal, 0, true)
+  }
+  room.post('core', 'all', 'round 2')
+  // a is still working, b and c consume the next two slots, one remains.
+  room.post('core', 'b', 'verify')
+  room.post('core', 'c', 'verify')
+  assert.equal(room.followUpsLeft, 1)
+  room.post('user', 'a', 'last')
+  assert.equal(room.followUpsLeft, 0)
+  assert.deepEqual(room.post('user', 'a', 'merged'), { sent: ['a'] })
+  const wait = room.wait(signal, room.posts.length, true, true)
+  assert.deepEqual(room.post('user', 'd', 'also check'), { sent: [], deferred: ['d'], forwardedTo: 'core' })
+  await wait
+  assert.equal(room.busy, true)
+  room.add(Array.from('fghi', n => task(n, ['a'])))
+  room.post('user', 'i', 'first turn note')
+  release()
+  await room.wait(signal, 0, true)
+  assert.equal(room.turns, 27)
+  assert.ok(room.people.every(p => p.state === 'done' && p.turns <= 5))
+  assert.deepEqual(calls.filter(([n]) => n === 'a').at(-1), ['a', 'last', 'merged'])
+  assert.deepEqual(calls.at(-1), ['i', 'a', 'first turn note'])
+})
+
+test('an exhausted worker remains a valid dependency while other workers can still respond', async () => {
+  const room = team(async (_, p, inputs) => p.name === 'qa' ? inputs[0].text : p.name + p.turns)
+  room.add([task('a')])
+  for (let i = 0; i < 4; i++) {
+    await room.wait(signal, 0, true)
+    room.post('core', 'a', 'check')
+  }
+  await room.wait(signal, 0, true)
+  room.add([task('b')])
+  await room.wait(signal, 0, true)
+  assert.deepEqual(room.post('user', 'all', 'verify'), { sent: ['b'], deferred: ['a'], forwardedTo: 'core' })
+  room.add([task('qa', ['a'])])
+  await room.wait(signal, 0, true)
+  assert.deepEqual(room.people.map(p => p.result.text), ['a5', 'b2', 'a5'])
+  assert.ok(room.people.every(p => p.state === 'done'))
+})
+
+test('failed workers can be replaced', async () => {
   const next = team(async (_, p) => {
     if (p.name === 'first') throw Error('failed')
     return 'fixed'

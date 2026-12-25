@@ -1,11 +1,11 @@
-export type Tokens = { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
+export type Tokens = { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } }
 export type Info = {
   id: string; title?: string; parentID?: string; agent?: string; model?: { id: string; providerID: string }
   location: { directory: string }; metadata?: { swarmOwner?: string }; tokens?: Tokens
   outcome?: "succeeded" | "failed" | "interrupted"
   time: { created: number; updated: number; busy?: number; idle?: number; archived?: number }
 }
-export type State = "running" | "permission" | "question" | "error" | "done" | "stopped" | "idle" | "unknown"
+export type State = "running" | "permission" | "question" | "error" | "done" | "incomplete" | "stopped" | "idle" | "unknown"
 export type Filter = "all" | "running" | "waiting" | "error" | "agents"
 export type Pilot = { server: string; sessionID: string; started: number; label: string; used: number; limit: number; active: boolean; phase: string; members: number }
 export type Process = {
@@ -17,14 +17,15 @@ export type Process = {
 export type Snapshot = { rows: Process[]; partial: boolean }
 export const labels: Record<State, string> = {
   running: "В работе", permission: "Разрешение", question: "Ждёт ответа", error: "Ошибка",
-  done: "Готово", stopped: "Прервано", idle: "Без задач", unknown: "Нет данных",
+  done: "Готово", incomplete: "Без проверки", stopped: "Прервано", idle: "Без задач", unknown: "Нет данных",
 }
 export const waiting = (p: Process) => p.state === "permission" || p.state === "question"
 export const ongoing = (p: Process) => waiting(p) || p.state === "running"
 export const identity = (server: string, id: string) => server + "/" + id
-export const total = (t: Tokens) => t.input + t.output + t.reasoning + t.cache.read + t.cache.write
+export const total = (t: Tokens) => (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0)
 
-export function digits(n: number) {
+export function digits(n?: number) {
+  if (n == null) return "—"
   const s = String(Math.round(n))
   let out = ""
   for (let i = 0; i < s.length; i++) out += (i && (s.length - i) % 3 === 0 ? "\u202f" : "") + s[i]
@@ -147,6 +148,7 @@ export function withPilot(rows: Process[], runs: Pilot[]) {
     let state = p.state
     if (!p.active && state === "done") {
       if (["failed", "error"].includes(pilot.phase)) state = "error"
+      if (pilot.phase === "incomplete") state = "incomplete"
       if (pilot.phase === "blocked") state = "question"
       if (["stopped", "limit"].includes(pilot.phase)) state = "stopped"
     }

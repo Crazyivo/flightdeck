@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { total as charged } from '../../autopilot/run.js'
-import { total, hitRate, short, calendar, collectModels, modelSpeed, taskTime, measure } from '../metrics.ts'
+import { total, grouped, hitRate, short, calendar, collectModels, modelSpeed, taskTime, measure } from '../metrics.ts'
 
 const tokens = { input: 100, output: 50, reasoning: 10, cache: { read: 1000, write: 100 } }
 const step = {
@@ -15,6 +15,19 @@ test('AutoPilot and Token Meter agree on cache and reasoning costs', () => {
   assert.equal(charged(tokens), total(tokens))
   assert.equal(hitRate(tokens), '83%')
   assert.equal(short(2_500_000), '2,5 млн')
+})
+
+test('partial usage never crashes the meter or turns speed and totals into NaN', () => {
+  const partial = { input: 10, output: 30 }
+  for (const t of [partial, { ...partial, cache: { read: 10 } }, { reasoning: 4 }]) {
+    assert.equal(total(t), charged(t))
+  }
+  assert.equal(grouped(undefined), '—')
+  assert.equal(grouped(0), '0')
+  assert.equal(hitRate(partial), '—')
+  assert.equal(hitRate({ ...partial, cache: { read: 10 } }), '50%')
+  assert.equal(measure({ ...step, tokens: partial }).value, 20)
+  assert.equal(measure({ ...step, tokens: { input: 1 } }), undefined)
 })
 
 test('speed excludes tool time and marks hidden reasoning as an estimate', () => {

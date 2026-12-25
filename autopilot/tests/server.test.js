@@ -121,6 +121,37 @@ test('a worker cannot start a nested run; only a confirmed member can exhaust th
   assert.equal(run.phase, 'limit'); assert.equal(run.team, 100001); assert(!run.active)
 })
 
+test('a correction sent from the Swarm panel invalidates prior coordinator checks', async t => {
+  const h = await setup(t)
+  await h.context()
+  await h.call({ action: 'plan', plan: ['Проверить сборку'] })
+  h.sessions.w = { ...h.sessions.root, tokens: {}, metadata: { swarmOwner: 'root' } }
+  h.setBoard([{ sessionID: 'w', state: 'working' }])
+  await h.context('w')
+  h.setBoard([{ sessionID: 'w', state: 'done' }])
+  const observe = (sessionID, tool) => h.hooks['execute.after']({ agent: 'autopilot', sessionID, tool, status: 'completed' })
+  const pass = () => h.call({ action: 'pass', note: 'Проверено' })
+  await h.call({ action: 'check' })
+  observe('root', 'read')
+  observe('w', 'patch')
+  observe('w', 'read')
+  await assert.rejects(pass(), /нужна проверка/)
+  observe('root', 'read')
+  await pass()
+  assert.equal((await h.state()).phase, 'passed')
+})
+
+test('missing Swarm status cannot certify a team that started successfully', async t => {
+  const h = await setup(t)
+  await h.context()
+  await h.call({ action: 'plan', plan: ['Проверить'] })
+  h.hooks['execute.after']({ sessionID: 'root', agent: 'autopilot', tool: 'swarm', input: { action: 'add' }, status: 'completed' })
+  await assert.rejects(h.call({ action: 'check' }), /состояние Swarm/)
+  h.setBoard([{ sessionID: 'w', state: 'done' }])
+  await h.call({ action: 'check' })
+  assert.equal((await h.state()).phase, 'check')
+})
+
 test('a late usage event cannot interrupt a newer turn, another mode or an idle session', async t => {
   for (const change of [{ time: { busy: 200 } }, { agent: 'plan' }, { time: { busy: 100, idle: 120 } }]) {
     const h = await setup(t); await h.context(); Object.assign(h.sessions.root, change)

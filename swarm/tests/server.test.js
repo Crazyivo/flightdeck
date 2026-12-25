@@ -176,3 +176,35 @@ test('a message to the coordinator reaches an early idle turn while the worker i
   await again
   assert.equal(h.synthetic.length, 1)
 })
+
+test('broadcasts stay on the board and a capped user request reaches the coordinator exactly once', async t => {
+  const h = await setup(t), sessionID = await h.start()
+  const qa = { name: 'qa', role: 'QA', focus: 'Проверка', brief: 'Проверь список' }
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker, qa] })
+  await tick()
+  const [writer, reviewer] = h.prompts.map(p => h.sessions.get(p.sessionID))
+  const info = await h.call(writer.id, 'post_message', { to: '@all', text: 'status', wake: true })
+  assert.equal(info.boardOnly, true)
+  const wait = h.call(sessionID, 'swarm_wait', {})
+  writer.blocked = false
+  writer.release()
+  reviewer.release()
+  assert.equal((await wait).busy, false)
+  assert.equal(h.prompts.length, 2)
+  const send = input => h.call(sessionID, 'post_message', { to: 'writer', text: 'check', ...input })
+  assert.equal((await send({ wake: false })).boardOnly, true)
+  assert.equal(h.prompts.length, 2)
+  for (let i = 0; i < 4; i++) {
+    assert.deepEqual((await send()).sent, ['writer'])
+    await h.call(sessionID, 'swarm_wait', {})
+  }
+  const result = await h.rpc.change({ sessionID, op: 'post', to: 'writer', text: 'Нужна правка' })
+  assert.equal(result.people[0].state, 'done')
+  assert.equal(result.turns, 6)
+  assert.equal(result.posts.at(-1).kind, 'handoff')
+  await h.hooks['experimental.idle']({ sessionID })
+  await h.hooks['experimental.idle']({ sessionID })
+  assert.equal(h.synthetic.length, 1)
+  assert.match(h.synthetic[0].text, /Нужна правка/)
+  assert.equal(h.prompts.length, 6)
+})

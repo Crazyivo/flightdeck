@@ -2,10 +2,10 @@ export type Person = {
   name: string; role: string; focus: string; brief: string; after: string[]; files: string[]
   state: "waiting" | "working" | "done" | "stopped" | "error"; sessionID?: string; activity?: string
 }
-export type Post = { from: string; to: string[]; text: string; kind: "brief" | "message" | "result" | "error" }
+export type Post = { from: string; to: string[]; text: string; deferred?: string[]; kind: "brief" | "message" | "notice" | "handoff" | "result" | "error" }
 export type Board = {
   enabled: boolean; title: string; phase: "ready" | "planning" | "running" | "done" | "stopped" | "error"
-  people: Person[]; posts: Post[]; version: number; error?: string
+  people: Person[]; posts: Post[]; version: number; error?: string; followUpsLeft?: number
 }
 
 export function empty(enabled = false): Board {

@@ -29,6 +29,7 @@ const labels = {
   stopped: 'Остановлено', error: 'Ошибка',
 }
 const final = new Set(['passed', 'blocked', 'failed', 'limit', 'stopped', 'error', 'incomplete'])
+const edits = new Set(['patch', 'apply_patch', 'write', 'edit'])
 export class Run {
   constructor(sessionID, started, { preset, budgets }, initial) {
     this.sessionID = sessionID
@@ -40,6 +41,7 @@ export class Run {
     this.note = ''
     this.active = true
     this.paused = false
+    this.hasTeam = false
     this.steps = this.fixes = this.used = this.team = this.reminders = 0
     this.workers = new Set()
     this.accounts = new Map([[sessionID, { base: total(initial), steps: 0, counted: 0 }]])
@@ -65,11 +67,18 @@ export class Run {
     if (this.used >= this.limit.tokens || this.steps >= this.limit.steps) this.phase = 'limit'
     return true
   }
-  observe({ tool, status, result, input }) {
+  observe({ tool, status, result, input }, worker = false) {
     if (!this.active || this.final || tool === 'autopilot') return
+    // A later Swarm correction invalidates the coordinator's previous checks.
+    // The worker's own reads and searches cannot verify the integrated result.
+    if (worker) {
+      if (edits.has(tool)) this.checks.clear()
+      return
+    }
+    if (tool === 'swarm' && input?.action === 'add' && status === 'completed') this.hasTeam = true
     if (tool === 'question' || status === 'error') this.paused = true
     if (this.phase !== 'check') return
-    if (['patch', 'apply_patch', 'write', 'edit', 'post_message'].includes(tool) || (tool === 'swarm' && input?.action === 'add')) {
+    if (edits.has(tool) || tool === 'post_message' || (tool === 'swarm' && input?.action === 'add')) {
       this.checks.clear()
       return
     }

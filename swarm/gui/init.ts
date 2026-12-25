@@ -261,12 +261,14 @@ export default plugin.defineWindow((ctx) => {
   Server.Connected.Connect(up => { if (up) routed(Sessions.Routed()) })
   Server.OnEvent("rpc.swarm.changed", { allServers: true }).Connect(e => {
     const t = Sessions.Routed()
-    if (t && e.serverId === t.serverId && e.data?.sessionID === t.id) sync(t)
+    const data = e.data?.data ?? e.data
+    if (t && e.serverId === t.serverId && data?.sessionID === t.id) sync(t)
   })
   Server.OnEvent("session.created", { allServers: true }).Connect(e => {
-    const owner = e.data?.metadata?.swarmOwner
-    if (owner && e.data.sessionID && chats.get(e.serverId + ":" + owner)?.board.enabled) {
-      Sessions.SetOwner(e.data.sessionID, { hideFromList: true })
+    const data = e.data?.data ?? e.data
+    const owner = data?.metadata?.swarmOwner
+    if (owner && data.sessionID && chats.get(e.serverId + ":" + owner)?.board.enabled) {
+      Sessions.SetOwner(data.sessionID, { hideFromList: true })
     }
   })
   Composer.Submitted.Connect(() => {

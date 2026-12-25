@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { collect, elapsed, interrupt, select, short, total, withPilot } from '../gui/sessions.ts'
+import { collect, digits, elapsed, interrupt, select, short, total, withPilot } from '../gui/sessions.ts'
 
 const directory = 'E:\\Проекты\\Web UI'
 const info = (id, extra = {}) => ({ id, title: id, location: { directory }, time: { updated: 4000, busy: 1000 }, ...extra })
@@ -32,6 +32,7 @@ test('AutoPilot summaries match only the same server, run and coordinator', asyn
   const run = { phase: 'failed', label: 'Не прошла проверка', started: 1000, sessionID: 'a', server: 'local', active: false }
   const applied = withPilot(rows, [run])
   assert.equal(select(applied, 'AutoPilot', 'error').visible[0].pilot, run)
+  assert.equal(withPilot(rows, [{ ...run, phase: 'incomplete' }])[0].state, 'incomplete')
   for (const overrides of [{ active: true }, { server: 'remote' }, { started: 999 }]) {
     assert.equal(withPilot(rows, [{ ...run, ...overrides }])[0].pilot, undefined)
   }
@@ -120,6 +121,10 @@ test('the same session ID on another server cannot override local state', async 
 })
 
 test('usage sums input, output, reasoning and both cache counters exactly once', () => {
+  assert.equal(total({ input: 12, output: 4 }), 16)
+  assert.equal(total({ input: 12, cache: { read: 3 } }), 15)
+  assert.equal(digits(undefined), '—')
+  assert.equal(digits(0), '0')
   assert.equal(total({ input: 1210, output: 42, reasoning: 80, cache: { read: 4000, write: 13 } }), 5345)
   assert.equal(short(5345), '5\u202f345')
   assert.equal(short(10999), '11 тыс.')

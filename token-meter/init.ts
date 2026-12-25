@@ -115,6 +115,7 @@ export default plugin.defineWindow((ctx) => {
   Server.OnEvent("session.step.ended").Connect(finish)
   Server.OnEvent("session.step.failed").Connect(finish)
   Server.OnEvent("session.idle").Connect(finish)
+  Server.OnEvent("session.execution.succeeded").Connect(finish)
   Server.OnEvent("session.execution.interrupted").Connect(finish)
   Server.OnEvent("session.execution.failed").Connect(finish)
 
@@ -233,6 +234,9 @@ export default plugin.defineWindow((ctx) => {
     Popover.Open({ id: "details", anchorKey: anchor, triggerKey: anchor, side: "bottom", align: Layout.Narrow() ? "center" : "end", gap: 8 })
   }
   Contracts.Provide("token-meter.overview", { open: showOverview })
+  Contracts.RegistryChanged("autopilot.runs").Connect(() => {
+    if (tab === "overview" && Popover.IsOpen("details")) panel.Fire()
+  })
   ctx.AddPopover({
     id: "details", title: "Статистика токенов", width: panelWidth,
     render(view) {

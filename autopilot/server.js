@@ -95,6 +95,7 @@ export default {
         if (!run?.active || !owned) throw Error('AutoPilot не запущен.')
         if (input.action === 'check' || input.action === 'pass') {
           const room = await board(run)
+          if (!room && (run.hasTeam || run.workers.size)) throw Error('Не удалось проверить состояние Swarm. Проверь подключение или сообщи о блокировке.')
           if (room?.people.some(p => p.state === 'working' || p.state === 'waiting')) throw Error('Сначала дождись результатов Swarm через swarm_wait.')
         }
         context.signal.throwIfAborted()
@@ -156,7 +157,10 @@ export default {
       if (run?.phase === 'plan' && needsPlan.has(e.tool)) throw Error('Сначала запиши план через autopilot(action="plan", plan=[...]).')
     })
     await ctx.tool.hook('execute.after', e => {
-      if (e.agent === 'autopilot') runs.get(e.sessionID)?.observe(e)
+      if (e.agent !== 'autopilot') return
+      const parent = links.get(e.sessionID)
+      if (parent) parent.observe(e, true)
+      else runs.get(e.sessionID)?.observe(e)
     })
     await ctx.session.hook('experimental.idle', async ({ sessionID, background }) => {
       const run = runs.get(sessionID)

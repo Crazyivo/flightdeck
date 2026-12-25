@@ -35,15 +35,17 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
   }
   function message(post: Post, i: number) {
     const idx = b.people.findIndex(p => p.name === post.from)
+    const target = post.kind === "notice" ? "· Только на доске" : post.kind === "handoff" && post.from === "core"
+      ? "· Запрос остался у координатора" : "→  " + post.to.map(name).join(", ")
     return ui.col({ key: `post-${i}`, w: "full", gap: 7, py: 6 }, [
       ui.row({ align: "center", gap: 8, w: "full" }, [
         idx >= 0 && bot(idx, c.text, 18),
         ui.text(name(post.from), { color: c.fg, size: 12, weight: "semibold", truncate: true }),
-        ui.text("→  " + post.to.map(name).join(", "), { size: 12, color: c.dim, grow: 1, minW: 0, truncate: true }),
+        ui.text(target, { size: 12, color: c.dim, grow: 1, minW: 0, truncate: true }),
       ]), ui.text(post.text, { w: "full", color: c.text, size: 13, lineHeight: 19, wrap: true, selectable: true }),
     ])
   }
-  const posts = b.posts.filter(p => !detail || p.from === a.page || p.to.includes(a.page) || p.to.includes("all"))
+  const posts = b.posts.filter(p => !detail || p.from === a.page || p.to.includes(a.page) || p.deferred?.includes(a.page) || p.to.includes("all"))
   const latest = b.posts.slice().reverse().find(p => p.kind !== "brief")
   const showInput = live && b.people.length > 0 && (list || director || (member && !["stopped", "error"].includes(member.state)))
   const empty = !b.people.length && !list && !detail
@@ -85,7 +87,7 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
     ]),
     divider(), ui.row({ w: "full", align: "center", gap: 8, role: "status" }, [
       ui.box({ w: 6, h: 6, radius: 3, fill: live ? c.fg : c.wire, loop: live && !view.reducedMotion ? "blink:2:0.4" : undefined }),
-      ui.text(b.phase === "ready" ? "Агенты используют дополнительные токены" : status, { color: c.text, size: 12, grow: 1, minW: 0, wrap: true }),
+      ui.text(b.phase === "ready" ? "Агенты используют дополнительные токены" : live && b.followUpsLeft === 0 ? `${status}. Лимит повторных запусков исчерпан` : status, { color: c.text, size: 12, grow: 1, minW: 0, wrap: true }),
     ]),
   ])
 }

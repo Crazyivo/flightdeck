@@ -1,6 +1,6 @@
 id = "autopilot"
 name = "AutoPilot"
-version = "0.1.1"
+version = "0.1.2"
 contract = "1.22"
 entry = "init.ts"
 description = "Режим рядом с Build и Plan. План, выполнение и повторная проверка с общим бюджетом на чат и команду Swarm."

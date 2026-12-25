@@ -126,7 +126,7 @@ export function overview(view: View, server: ServerService, session: Session, ch
   const version = `${chat.version}:${stats.generation}:${stats.status}:${trend.generation}:${trend.status}:${view.dark}:${compact}`
   return view.Memo("overview", version, () => {
     const all = stats.json?.data?.tokens
-    function line(label: string, read?: (t: Tokens) => number, icon?: IconName) {
+    function line(label: string, read?: (t: Tokens) => number | undefined, icon?: IconName) {
       const bold = read === total
       const color = bold ? c.ink : read ? c.body : c.secondary
       const weight = bold ? "semibold" : "regular"
@@ -151,8 +151,8 @@ export function overview(view: View, server: ServerService, session: Session, ch
       speedChart(c, chat, trend.json?.data ?? [], compact),
       ui.col({ gap: 3, w: "full" }, [
         line("Токены"), rule(c), line("Ввод", t => t.input, "arrow-down-to-line"), line("Вывод", t => t.output, "arrow-up"),
-        line("Рассуждения", t => t.reasoning, "outline-brain"), line("Чтение кэша", t => t.cache.read, "download"),
-        line("Запись кэша", t => t.cache.write, "cloud-upload"), line("Всего с кэшем", total),
+        line("Рассуждения", t => t.reasoning, "outline-brain"), line("Чтение кэша", t => t.cache?.read, "download"),
+        line("Запись кэша", t => t.cache?.write, "cloud-upload"), line("Всего с кэшем", total),
       ]),
       note(c, info),
     ])

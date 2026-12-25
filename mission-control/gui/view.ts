@@ -61,7 +61,7 @@ function detail(p: Process, a: Actions, parent?: string) {
     !!description && ui.text(description, { w: "full", wrap: true, color: strong, size: 13 }),
     t && ui.col({ w: "full", gap: 5 }, [
       ui.text(`Токены за сессию: ${digits(total(t))}`, { w: "full", wrap: true, color: strong, size: 13, tabular: true }),
-      ui.text(`Вход ${digits(t.input)}   ·   Выход ${digits(t.output)}   ·   Рассуждения ${digits(t.reasoning)}   ·   Кэш: чтение ${digits(t.cache.read)}, запись ${digits(t.cache.write)}`,
+      ui.text(`Вход ${digits(t.input)}   ·   Выход ${digits(t.output)}   ·   Рассуждения ${digits(t.reasoning)}   ·   Кэш: чтение ${digits(t.cache?.read)}, запись ${digits(t.cache?.write)}`,
         { w: "full", wrap: true, color: muted, size: 12, lineHeight: 18, tabular: true }),
     ]),
     a.confirm === p.key ? ui.col({ w: "full", gap: 9 }, [

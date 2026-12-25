@@ -78,6 +78,7 @@ export class Team {
   }
   snapshot() {
     return { sessionID: this.sessionID, enabled: true, version: this.version, phase: this.phase, title: this.title,
+      turns: this.turns, followUpsLeft: this.followUpsLeft,
       people: this.people.map(({ name, role, focus, after, files, brief, state, sessionID, activity }) =>
         ({ name, role, focus, after, files, brief, state, ...(sessionID ? { sessionID } : {}),
           ...(state === 'working' && activity ? { activity } : {}) })), posts: this.posts.slice() }
@@ -105,26 +106,53 @@ export class Team {
     for (const p of members) this.posts.push({ from: 'core', to: [p.name], kind: 'brief', text: p.brief })
     this.schedule()
   }
-  post(from, address, text) {
+  // Reserve a first run for every possible assignment, even ones added later.
+  // A nonempty inbox on an already started worker reserves ONE more turn.
+  get followUpsLeft() {
+    let left = limit.turns - limit.people
+    for (const p of this.people) {
+      if (!p.turns) continue
+      left -= p.turns - 1
+      if (p.inbox.length && !failed(p)) left--
+    }
+    return left
+  }
+  post(from, address, text, wake = true) {
     if (!active(this)) throw Error('Команда уже остановлена.')
     const target = string(address, 50).toLowerCase().replace(/^@/, '')
     text = string(text, 3000)
     const group = target.startsWith('role:') ? target.slice(5) : ''
     const peers = this.people.filter(p => !failed(p) && p.name !== from &&
       (target === 'all' || p.name === target || (group && p.role.toLowerCase() === group)))
-    const to = peers.map(p => p.name)
-    if (from !== 'core' && ['all', 'core', 'coordinator'].includes(target)) to.push('core')
-    if (!to.length) throw Error('Нет доступных получателей: ' + target)
-    if (this.messages >= limit.messages) throw Error('Лимит сообщений исчерпан. Передай нерешённые вопросы координатору.')
-    const post = { from, to, text, kind: 'message' }
+    const core = from !== 'core' && ['all', 'core', 'coordinator'].includes(target)
+    if (!peers.length && !core) throw Error('Нет доступных получателей: ' + target)
+    if (this.messages >= limit.messages) throw Error(from === 'user'
+      ? 'Доска заполнена. Отправь сообщение в основной чат.'
+      : 'Лимит сообщений исчерпан. Укажи нерешённые вопросы в итоговом ответе.')
+    // A worker's broadcast is informational: don't start up to eight more sessions.
+    const boardOnly = !wake || (target === 'all' && from !== 'user' && from !== 'core')
+    const sent = [], deferred = []
+    const post = { from, to: sent, text, kind: boardOnly ? 'notice' : 'message' }
     this.messages++
-    this.posts.push(post)
+    let left = this.followUpsLeft
     for (const p of peers) {
+      if (!boardOnly && p.turns && !p.inbox.length) {
+        if (p.turns >= limit.perMember || left <= 0) { deferred.push(p.name); continue }
+        left--
+      }
+      sent.push(p.name)
+      if (boardOnly) continue
       p.inbox.push(post)
       if (p.state === 'done') p.state = 'waiting'
     }
+    if (core && !deferred.length) sent.push('core')
+    if (sent.length) this.posts.push(post)
+    if (deferred.length) {
+      this.posts.push({ from, to: ['core'], kind: 'handoff', deferred,
+        text: `Повторный запуск ${deferred.map(n => '@' + n).join(', ')} недоступен: исчерпан лимит. Запрос координатору:\n${text}` })
+    }
     this.schedule()
-    return to
+    return { sent, ...(boardOnly ? { boardOnly } : {}), ...(deferred.length ? { deferred, forwardedTo: 'core' } : {}) }
   }
   get busy() { return this.people.some(working) }
   fail(p, text) {
@@ -138,9 +166,6 @@ export class Team {
       const sources = p.after.map(name => this.people.find(o => o.name === name))
       if (sources.some(failed)) { this.fail(p, 'Не поступил результат зависимого задания.'); continue }
       if (sources.some(working)) continue
-      if (p.turns >= limit.perMember || this.turns >= limit.turns) {
-        this.fail(p, 'Достигнут лимит повторных обращений. Последние сообщения остались без ответа.'); continue
-      }
       p.state = 'working'
       this.turns++
       const inputs = p.turns++ ? [] : sources.map(o => o.result)
@@ -199,7 +224,7 @@ export class Team {
   wait(signal, cursor = this.posts.length, all = false, wakeOnRequest = false) {
     return new Promise((resolve, reject) => {
       const wake = () => {
-        const request = wakeOnRequest && this.posts.slice(cursor).some(p => p.kind === 'message' && p.to.includes('core'))
+        const request = wakeOnRequest && this.posts.slice(cursor).some(p => (p.kind === 'message' || p.kind === 'handoff') && p.to.includes('core'))
         if (!signal.aborted && this.busy && !request && (all || this.posts.length <= cursor)) return
         this.listeners.delete(wake)
         signal.removeEventListener('abort', wake)
@@ -215,6 +240,7 @@ export class Team {
     const start = Math.max(0, Math.min(after, this.posts.length))
     const posts = this.posts.slice(start, start + 12)
     return { title: this.title, phase: this.phase, busy: this.busy, cursor: start + posts.length,
-      more: start + posts.length < this.posts.length, members: this.people.map(({ name, role, focus, state }) => ({ name, role, focus, state })), posts }
+      more: start + posts.length < this.posts.length, followUpsLeft: this.followUpsLeft, messagesLeft: limit.messages - this.messages,
+      members: this.people.map(({ name, role, focus, state, turns }) => ({ name, role, focus, state, turns })), posts }
   }
 }
