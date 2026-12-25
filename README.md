@@ -6,6 +6,8 @@ FlightDeck объединяет четыре плагина для **OpenCode De
 
 **[Последний опубликованный выпуск для Windows](https://github.com/Crazyivo/flightdeck/releases/latest)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start) · [Creators](#creators)
 
+**[FlightDeck Vector](https://github.com/Crazyivo/flightdeck-vector)** — отдельный плагин для поиска по открытым источникам и чтения документации. Работает с OpenCode Desktop и клиентами MCP. [Скачать Vector отдельно](https://github.com/Crazyivo/flightdeck-vector/releases/latest).
+
 ![AutoPilot с бюджетом 2,5 млн токенов и карта исполнителей Swarm](docs/autopilot.png)
 
 ## Установка
@@ -84,6 +86,8 @@ npm run build
 ## English quick start
 
 FlightDeck brings four community plugins to OpenCode Desktop: task planning and verification, parallel agents, session management and token usage. You may freely download, install and use FlightDeck. The plugin UI is in Russian. Tested with OpenCode Desktop 2.6.7 on Windows x64.
+
+[FlightDeck Vector](https://github.com/Crazyivo/flightdeck-vector) is a separate download for searching public sources and reading documentation in OpenCode Desktop or an MCP client.
 
 Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightdeck/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
 
