@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.zip
+*.tgz
+*.log
+*.tsbuildinfo
+.env*
+.npmrc
+.opencode/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

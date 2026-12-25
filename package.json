@@ -1,0 +1,16 @@
+{
+  "name": "opencode-plugin-pack",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test */tests/*.test.js",
+    "typecheck": "tsc -p autopilot/gui && tsc -p swarm/gui && tsc -p mission-control/gui && tsc -p token-meter",
+    "build": "node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/server.js && npm run typecheck"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "typescript": "5.9.3"
+  }
+}

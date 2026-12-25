@@ -1,0 +1,7 @@
+id = "mission-control"
+name = "Mission Control"
+version = "0.1.1"
+contract = "1.22"
+entry = "init.ts"
+description = "Чаты и агенты подключённых серверов: статусы, ожидание ответа, время и токены. Право записи нужно для остановки выбранного процесса после подтверждения."
+capabilities = ["server-write"]

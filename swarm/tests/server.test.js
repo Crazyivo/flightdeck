@@ -1,0 +1,178 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter, on } from 'node:events'
+import { setImmediate as tick } from 'node:timers/promises'
+import plugin from '../server.js'
+
+const model = { providerID: 'local', id: 'test', variant: 'xhigh' }
+const worker = { name: 'writer', role: 'Разработчик', focus: 'Список', brief: 'Измени список', files: ['list.ts'] }
+
+// Use the same registration and call boundaries as the promise plugin SDK, with no provider.
+async function setup(t) {
+  const hooks = {}, tools = {}, sessions = new Map(), events = new EventEmitter()
+  const interrupted = [], prompts = [], synthetic = [], changed = []
+  const hook = (name, fn) => { hooks[name] = fn }
+  const location = { directory: process.cwd() }
+  let rpc
+  const dispose = await plugin.setup({
+    location,
+    agent: { list: async () => ({ data: [{ id: 'build' }, { id: 'nested', mode: 'subagent' }] }) },
+    rpc: { register: (definition, methods) => {
+      assert.equal(definition.id, 'swarm')
+      rpc = methods
+      return { events: { emit: async (_, e) => changed.push(e.sessionID) } }
+    } },
+    event: { async *subscribe({ signal }) {
+      for await (const [e] of on(events, 'event', { signal })) yield e
+    } },
+    tool: { hook, transform: fn => fn({ add: spec => { tools[spec.name] = spec } }) },
+    permission: { hook },
+    session: {
+      hook,
+      async create(input) {
+        const id = `s${sessions.size}`
+        const data = { ...input, id, messages: [], blocked: true }
+        sessions.set(id, data)
+        return data
+      },
+      get: async ({ sessionID }) => sessions.get(sessionID),
+      update: async ({ sessionID, archived }) => { sessions.get(sessionID).archived = archived },
+      async prompt({ sessionID, text }) {
+        const s = sessions.get(sessionID), msg = { id: `m${prompts.length}`, type: 'user', text }
+        s.messages.push(msg)
+        prompts.push({ sessionID, text })
+        return msg
+      },
+      async wait({ sessionID }, { signal }) {
+        const s = sessions.get(sessionID)
+        if (s.blocked) await new Promise(resolve => {
+          s.release = resolve
+          signal.addEventListener('abort', resolve, { once: true })
+        })
+        s.messages.push({ id: `a${s.messages.length}`, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'ok' }] })
+      },
+      context: async ({ sessionID }) => sessions.get(sessionID).messages,
+      interrupt: async ({ sessionID }) => interrupted.push(sessionID),
+      synthetic: async input => synthetic.push(input),
+    },
+  })
+  t.after(dispose)
+  const context = sessionID => {
+    const e = { sessionID, agent: 'build', model, system: [], tools: { ...tools, subagent: {}, read: {}, shell: {}, write: {} } }
+    hooks.context(e)
+    return e
+  }
+  const call = async (sessionID, name, input) => JSON.parse((await tools[name].execute(input,
+    { sessionID, signal: new AbortController().signal })).content)
+  const start = async () => {
+    const { sessionID } = await rpc.start({ agent: 'build', model })
+    hooks.prompt({ sessionID })
+    context(sessionID)
+    return sessionID
+  }
+  return { hooks, sessions, events, interrupted, prompts, synthetic, changed, rpc, context, call, start }
+}
+
+test('only the enabled chat gets coordinator tools; new turns reset the team', async t => {
+  const h = await setup(t)
+  await assert.rejects(h.rpc.start({ agent: 'nested', model }))
+  const sessionID = await h.start()
+  const other = await h.start()
+  assert.ok(h.context(sessionID).tools.swarm)
+  assert.ok(!h.context(sessionID).tools.subagent)
+  await h.call(sessionID, 'swarm', { action: 'title', title: 'Прокрутка' })
+  assert.equal((await h.rpc.state({ sessionID })).title, 'Прокрутка')
+  assert.equal((await h.rpc.state({ sessionID: other })).title, '')
+  h.events.emit('event', { type: 'session.execution.succeeded', data: { sessionID } })
+  await tick()
+  assert.equal((await h.rpc.state({ sessionID })).phase, 'done')
+  h.hooks.prompt({ sessionID })
+  assert.equal((await h.rpc.state({ sessionID })).phase, 'planning')
+  await h.rpc.change({ sessionID, op: 'disable' })
+  assert.ok(!h.context(sessionID).tools.swarm)
+  assert.ok(h.context(sessionID).tools.subagent)
+  assert.ok(h.context(other).tools.swarm)
+  assert.deepEqual(h.interrupted, [sessionID])
+  assert.deepEqual(h.prompts, [])
+})
+
+test('workers inherit model and permissions, can only edit owned files, and stop with the parent', async t => {
+  const h = await setup(t), owner = await h.start()
+  const restriction = { action: 'edit', resource: '*', effect: 'ask' }
+  h.sessions.get(owner).permissions = [restriction]
+  await h.call(owner, 'swarm', { action: 'add', tasks: [worker] })
+  await tick()
+  const { sessionID } = h.prompts[0], s = h.sessions.get(sessionID)
+  assert.equal(s.metadata.swarmOwner, owner)
+  assert.deepEqual(s.model, model)
+  assert.deepEqual(s.permissions[0], restriction)
+  assert.deepEqual(Object.keys(h.context(sessionID).tools).sort(), ['post_message', 'read', 'read_board', 'write'])
+  await assert.rejects(h.rpc.change({ sessionID, op: 'enable' }))
+  await assert.rejects(h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }))
+  const before = (tool, path) => h.hooks['execute.before']({ sessionID, tool, input: { path } })
+  assert.throws(() => before('shell'))
+  assert.throws(() => before('write', 'other.ts'))
+  before('write', 'list.ts')
+  assert.equal((await h.rpc.state({ sessionID: owner })).people[0].activity, 'Вносит изменения')
+  h.hooks['execute.after']({ sessionID })
+  const event = { sessionID, action: 'edit', effect: 'ask', resources: ['list.ts'] }
+  h.hooks.evaluate(event)
+  assert.equal(event.effect, 'ask')
+  event.resources.push('other.ts')
+  h.hooks.evaluate(event)
+  assert.equal(event.effect, 'deny')
+  const wait = h.call(owner, 'swarm_wait', {})
+  await h.call(sessionID, 'post_message', { to: '@core', text: 'Уточни задачу' })
+  assert.equal((await wait).posts.at(-1).text, 'Уточни задачу')
+  const stopped = await h.rpc.change({ sessionID: owner, op: 'stop' })
+  await tick()
+  assert.equal(stopped.people[0].state, 'stopped')
+  assert.deepEqual(h.interrupted, [owner, sessionID])
+  assert.equal(s.archived, true)
+  assert.ok(h.changed.every(id => id === owner))
+})
+
+test('idle integrates unread results once; user feedback continues the same worker session', async t => {
+  const h = await setup(t), sessionID = await h.start()
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] })
+  await tick()
+  const s = h.sessions.get(h.prompts[0].sessionID)
+  const idle = () => h.hooks['experimental.idle']({ sessionID })
+  const waiting = idle()
+  s.blocked = false
+  s.release()
+  await waiting
+  await idle()
+  assert.equal(h.synthetic.length, 1)
+  assert.match(h.synthetic[0].text, /"text":"ok"/)
+  await h.rpc.change({ sessionID, op: 'post', to: 'writer', text: 'Перепроверь' })
+  const page = await h.call(sessionID, 'swarm_wait', {})
+  assert.equal(page.busy, false)
+  assert.equal(h.prompts[1].sessionID, s.id)
+  assert.match(h.prompts[1].text, /Перепроверь/)
+  await idle()
+  assert.equal(h.synthetic.length, 1)
+  h.events.emit('event', { type: 'session.deleted', data: { sessionID } })
+  await tick()
+  assert.equal((await h.rpc.state({ sessionID })).enabled, false)
+  assert.equal(s.archived, true)
+})
+
+test('a message to the coordinator reaches an early idle turn while the worker is still active', async t => {
+  const h = await setup(t), sessionID = await h.start()
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] })
+  await tick()
+  const waiting = h.hooks['experimental.idle']({ sessionID })
+  await h.rpc.change({ sessionID, op: 'post', to: 'core', text: 'Нужна ещё одна проверка' })
+  await tick()
+  assert.equal(h.synthetic.length, 1)
+  assert.match(h.synthetic[0].text, /Нужна ещё одна проверка/)
+  assert.equal((await h.rpc.state({ sessionID })).people[0].state, 'working')
+  await waiting
+  const again = h.hooks['experimental.idle']({ sessionID })
+  await tick()
+  assert.equal(h.synthetic.length, 1)
+  await h.rpc.change({ sessionID, op: 'stop' })
+  await again
+  assert.equal(h.synthetic.length, 1)
+})

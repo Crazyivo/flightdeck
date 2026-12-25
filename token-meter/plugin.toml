@@ -1,0 +1,7 @@
+id = "token-meter"
+name = "Token Meter"
+version = "1.2.1"
+contract = "1.22"
+entry = "init.ts"
+description = "Скорость, время до первого токена, кэш, расход чата и таймер задачи. По нажатию — графики, история и сравнение моделей."
+capabilities = []

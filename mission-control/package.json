@@ -1,0 +1,17 @@
+{
+  "name": "opencode-mission-control",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "exports": { "./gui-experimental": "./gui/plugin.toml" },
+  "files": ["gui"],
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "typecheck": "tsc --project gui/tsconfig.json",
+    "build": "npm run typecheck"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "typescript": "5.9.3"
+  }
+}
