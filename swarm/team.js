@@ -4,7 +4,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 const working = p => p.state === 'working' || p.state === 'waiting'
 const failed = p => p.state === 'error' || p.state === 'stopped'
 export const active = room => room?.phase === 'planning' || room?.phase === 'running'
-const limit = { people: 9, turns: 27, perMember: 5, messages: 80, timeout: 300_000 }
+const limit = { people: 9, turns: 27, perMember: 5, messages: 80, idle: 5 * 60_000, duration: 15 * 60_000 }
 
 function string(value, n) {
   if (typeof value !== 'string' || !value.trim() || value.length > n) throw Error(`Нужна непустая строка до ${n} символов.`)
@@ -144,16 +144,18 @@ export class Team {
     const target = string(address, 50).toLowerCase().replace(/^@/, '')
     text = string(text, 3000)
     const group = target.startsWith('role:') ? target.slice(5) : ''
+    const unavailable = this.people.find(p => p.name === target && p.state === 'error' && p.name !== from)
     const peers = this.people.filter(p => !failed(p) && p.name !== from &&
       (target === 'all' || p.name === target || (group && p.role.toLowerCase() === group)))
     const core = from !== 'core' && ['all', 'core', 'coordinator'].includes(target)
-    if (!peers.length && !core) throw Error('Нет доступных получателей: ' + target)
+    if (!peers.length && !core && !unavailable) throw Error('Нет доступных получателей: ' + target)
     if (this.messages >= limit.messages) throw Error(from === 'user'
       ? 'Доска заполнена. Отправь сообщение в основной чат.'
       : 'Лимит сообщений исчерпан. Укажи нерешённые вопросы в итоговом ответе.')
     // A worker's broadcast is informational: don't start up to eight more sessions.
     const boardOnly = !wake || (target === 'all' && from !== 'user' && from !== 'core')
     const sent = [], deferred = []
+    if (unavailable) deferred.push(unavailable.name)
     const post = { from, to: sent, text, kind: boardOnly ? 'notice' : 'message' }
     this.messages++
     let left = this.followUpsLeft
@@ -164,14 +166,16 @@ export class Team {
       }
       sent.push(p.name)
       if (boardOnly) continue
-      p.inbox.push(post)
+      // A broadcast can have just one eligible recipient. Keep the original
+      // addressing in the inbox so only direct requests are handed off.
+      p.inbox.push({ post, direct: target === p.name })
       if (p.state === 'done') p.state = 'waiting'
     }
     if (core && !deferred.length) sent.push('core')
     if (sent.length) this.posts.push(post)
     if (deferred.length) {
       this.posts.push({ from, to: ['core'], kind: 'handoff', deferred,
-        text: `Повторный запуск ${deferred.map(n => '@' + n).join(', ')} недоступен: исчерпан лимит. Запрос координатору:\n${text}` })
+        text: `Повторный запуск ${deferred.map(n => '@' + n).join(', ')} недоступен: ${unavailable ? 'исполнитель завершился с ошибкой' : 'исчерпан лимит'}. Запрос координатору:\n${text}` })
     }
     this.schedule()
     return { sent, ...(boardOnly ? { boardOnly } : {}), ...(deferred.length ? { deferred, forwardedTo: 'core' } : {}) }
@@ -180,6 +184,13 @@ export class Team {
   fail(p, text) {
     p.state = 'error'
     this.posts.push({ from: p.name, to: ['core'], kind: 'error', text })
+    // A follow-up queued during the failed turn never reached its recipient.
+    // Forward direct requests only, keeping broadcasts and other recipients intact.
+    for (const { post, direct } of p.inbox.splice(0)) {
+      if (!direct) continue
+      this.posts.push({ from: post.from, to: ['core'], kind: 'handoff', deferred: [p.name],
+        text: `@${p.name} не успел получить запрос. Передано координатору:\n${post.text}` })
+    }
   }
   schedule() {
     if (!active(this)) return
@@ -194,7 +205,7 @@ export class Team {
       p.inspected = false
       this.turns++
       const inputs = p.turns++ ? [] : sources.map(o => o.result)
-      inputs.push(...p.inbox.splice(0))
+      inputs.push(...p.inbox.splice(0).map(item => item.post))
       void this.run(p, inputs)
     }
     this.changed()
@@ -202,14 +213,33 @@ export class Team {
   async run(p, inputs) {
     p.inFlight = true
     const signal = p.controller.signal
-    const timer = setTimeout(() => {
-      if (p.state !== 'working') return
-      this.fail(p, 'Ответ не получен за пять минут. Проверь сессию.')
+    // Time spent in the queue doesn't count. Only progress from this worker
+    // extends the idle timer; a looping worker still has a hard deadline.
+    const timeout = reason => {
+      if (signal.aborted || p.state !== 'working' || p.progress !== progress) return
+      this.fail(p, `${reason} Исполнитель остановлен. ${p.files.length ? 'Проверь частичные изменения в назначенных файлах.' : 'Заверши проверку в основном чате.'}`)
       p.controller.abort()
       this.schedule()
-    }, this.host.timeout ?? limit.timeout)
-    const cancelTimer = () => clearTimeout(timer)
-    signal.addEventListener('abort', cancelTimer, { once: true })
+    }
+    const deadline = setTimeout(() => timeout('Достигнут предел в 15 минут на запуск.'), limit.duration)
+    // Stream fragments only update a timestamp. Avoid reallocating timers per token.
+    let idleAt = Date.now() + limit.idle
+    const progress = () => {
+      if (!signal.aborted && p.progress === progress) idleAt = Date.now() + limit.idle
+    }
+    const checkIdle = () => {
+      const remaining = idleAt - Date.now()
+      if (remaining > 0) idle = setTimeout(checkIdle, Math.min(limit.idle, remaining))
+      else timeout('За 5 минут не было активности модели или инструментов.')
+    }
+    let idle = setTimeout(checkIdle, limit.idle)
+    const dispose = () => {
+      clearTimeout(idle)
+      clearTimeout(deadline)
+      p.progress = undefined
+    }
+    p.progress = progress
+    signal.addEventListener('abort', dispose, { once: true })
     try {
       const result = await this.host.execute(this, p, inputs, signal)
       if (signal.aborted) return
@@ -222,8 +252,8 @@ export class Team {
     } finally {
       p.inFlight = false
       p.activity = ''
-      signal.removeEventListener('abort', cancelTimer)
-      clearTimeout(timer)
+      signal.removeEventListener('abort', dispose)
+      dispose()
       if (!signal.aborted) this.schedule()
     }
   }

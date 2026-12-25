@@ -42,7 +42,7 @@ test('only an unambiguous foreground result in the project root qualifies', () =
     [{}, { result: {} }], [{}, { result: { metadata: { background: true, exit: 0 } } }], [{}, { result: { metadata: { exitCode: 1 } } }]]) {
     const run = task({ query: 'Run unit tests' })
     call(run, 'shell', { command: checks.test, ...extra }, fields); call(run, 'read')
-    assert.throws(() => run.verify(), /npm test/)
+    assert.throws(() => run.verify(), /npm test|недоступна/)
   }
 })
 
@@ -83,4 +83,84 @@ test('parallel calls count once and Swarm wait is measured separately', () => {
   run.before(wait, 160); run.after(wait, 185); run.ended = 200
   assert.deepEqual(run.snapshot(1000).times, { tools: 40, wait: 25, repair: 0, model: 0 })
   assert.equal(run.snapshot(1000).elapsed, 100)
+})
+
+test('ordinary filenames, explanations and user prohibitions do not become required checks', () => {
+  for (const query of ['Build a cart', 'read spec.test.js', 'Открой pytest.ini', 'Как запустить тесты?', 'Explain npm test',
+    'do not run npm test', 'Тесты не запускай', 'не надо запускать тесты', 'skip tests', 'Без тестов']) {
+    assert.deepEqual(task({ query }).pending, [], query)
+  }
+  for (const query of ['Тесты не запускай, проверь типы', 'Не запускай `npm test`, но проверь типы',
+    'Skip tests but run typecheck', 'Do not run tests and run typecheck']) {
+    const run = task({ query, mode: 'fast' })
+    call(run, 'autopilot', { action: 'plan', plan: ['run tests'] })
+    call(run, 'edit', { path: 'a.js' })
+    assert.deepEqual(run.pending, ['typecheck'], query)
+    assert.doesNotMatch(run.guidance(), /npm test/)
+  }
+  const blocked = task({ query: 'Не запускай тесты', checks: { test: 'npm test' } })
+  call(blocked, 'edit', { path: 'a.js' })
+  assert(blocked.manual); assert.throws(() => blocked.verify()); assert.doesNotMatch(blocked.guidance(), /pytest|npm test/)
+  assert.deepEqual(task({ query: 'Не меняй тесты и запусти npm test' }).pending, ['test'])
+  for (const query of ['Не запускай проверки', 'Ничего не запускай', 'Do not run anything', 'No checks']) {
+    const r = task({ query, mode: 'maximum' }); call(r, 'edit', { path: 'a.js' })
+    assert(r.manual, query); assert.deepEqual(r.pending, [], query)
+  }
+  const types = task({ query: 'Без проверки типов. Запусти тесты.' })
+  call(types, 'edit', { path: 'a.js' }); assert.deepEqual(types.pending, ['test', 'build'])
+})
+
+test('a denied check stays visible but never prompts for a retry or reproduces error details', () => {
+  const run = task({ query: 'Run tests' })
+  shell(run, 'npm test', { status: 'error', error: { message: 'private refusal details' }, result: undefined })
+  assert.throws(() => run.verify(), /blocked/)
+  assert.doesNotMatch(run.guidance(), /npm test|private/)
+  assert.match(run.guidance(), /Never retry/)
+  assert.deepEqual(run.snapshot().checks, [{ name: 'npm test', status: 'failed' }])
+  assert(!run.complete)
+})
+
+test('a permission denial during a concurrent edit suppresses retries on the new revision', () => {
+  const run = task({ mode: 'fast' })
+  const denied = event('shell', { command: 'npm test' }, { status: 'error', result: undefined })
+  run.before(denied)
+  call(run, 'edit', { path: 'cart.js' }, { sessionID: 'worker' })
+  run.after(denied)
+  assert.throws(() => run.verify(), /blocked/)
+  assert.doesNotMatch(run.guidance(), /npm test/)
+  assert.match(run.guidance(), /Never retry/)
+})
+
+test('even overlapping successful runs cannot clear a failed runner, a fresh retry can', () => {
+  for (const order of ['success', 'failure']) {
+    const run = task(), good = event('shell', { command: 'npm test' }, { id: 'a' })
+    const bad = event('shell', { command: 'npm run test' }, { id: 'b', result: { metadata: { exit: 1 } } })
+    run.before(good); run.before(bad)
+    run.after(order === 'success' ? good : bad); assert.throws(() => run.verify(), /Дождись/)
+    run.after(order === 'success' ? bad : good)
+    assert.equal(run.snapshot().checks[0].status, 'failed'); assert.throws(() => run.verify(), /npm test/)
+    shell(run, 'npm   run test'); run.verify(); assert(run.complete)
+  }
+})
+
+test('a different test runner or a manifest change never hides an earlier failure', () => {
+  const run = task({ checks: {}, query: 'Run tests' })
+  shell(run, 'pytest', { result: { metadata: { exit: 2 } } })
+  shell(run, 'node --test'); assert.throws(() => run.verify(), /pytest/)
+  call(run, 'write', { path: 'package.json' }); run.update({ test: 'npm test' })
+  assert.match(run.guidance(), /Pending: pytest/)
+  shell(run, 'pytest'); assert.throws(() => run.verify(), /npm test/)
+  shell(run, 'npm test'); assert(run.complete)
+  run.outcome = 'interrupted'; assert(!run.complete)
+})
+
+test('reject ambiguous shell metadata and runs started outside the root', () => {
+  for (const metadata of [{ exit: 0, code: 1 }, { exit: 0, signal: 'SIGTERM' }, { exit: 0, timedOut: true },
+    { exit: 0, aborted: true }, { exit: 0, cwd: 'subdir' }]) {
+    const run = task({ query: 'npm test' })
+    shell(run, 'npm test', { result: { metadata } }); assert(!run.complete); assert.throws(() => run.verify())
+  }
+  const run = task({ query: 'npm test' })
+  call(run, 'shell', { command: 'npm test', cwd: 'other' }); assert.throws(() => run.verify())
+  assert.equal(checkName('npm test\n', checks), undefined)
 })

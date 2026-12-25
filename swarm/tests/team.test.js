@@ -5,8 +5,8 @@ import { checkPatch } from '../server.js'
 
 const task = (name, after = [], files = []) => ({ name, role: 'Разработчик', focus: name, after, files, brief: `Проверь ${name}` })
 const signal = new AbortController().signal
-function team(execute = async (_, p) => p.name, timeout) {
-  const room = new Team('test', { directory: process.cwd(), notify() {}, execute, timeout })
+function team(execute = async (_, p) => p.name) {
+  const room = new Team('test', { directory: process.cwd(), notify() {}, execute })
   room.begin()
   return room
 }
@@ -133,12 +133,78 @@ test('stop and kill wake waiters, cancel running work, and discard late results'
   assert.throws(() => room.post('core', 'a', 'again'))
 })
 
-test('a worker timeout releases dependent tasks', async () => {
-  const room = team(() => new Promise(() => {}), 8)
+test('a worker idle timeout releases dependent tasks', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const room = team(() => new Promise(() => {}))
   room.add([task('task'), task('qa', ['task'])])
+  t.mock.timers.tick(300_000)
   await room.wait(signal, 0, true)
   assert.ok(room.people.every(p => p.state === 'error'))
   assert.equal(room.people[0].controller.signal.aborted, true)
+  assert.match(room.posts[2].text, /За 5 минут/)
+})
+
+test('active work can finish after five minutes without buying extra turns or keeping stale timers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let finish
+  const room = team(() => new Promise(resolve => { finish = resolve }))
+  room.add([task('a'), task('b')])
+  const [a, b] = room.people
+  const stale = a.progress
+  t.mock.timers.tick(240_000); a.progress()
+  t.mock.timers.tick(120_000)
+  assert.equal(a.state, 'working'); assert.equal(b.state, 'error')
+  // b got the last resolver. Stop this team to exercise cancellation as well.
+  room.stop(); finish('late')
+  assert.equal(a.progress, undefined)
+  const second = team(() => new Promise(resolve => { finish = resolve }))
+  second.add([task('c')])
+  const [c] = second.people
+  t.mock.timers.tick(290_000); c.progress(); t.mock.timers.tick(120_000)
+  finish('done'); await second.wait(signal, 0, true)
+  assert.equal(c.state, 'done'); assert.equal(c.turns, 1); assert.equal(second.followUpsLeft, 18)
+  stale(); t.mock.timers.tick(1_000_000)
+  assert.equal(second.posts.length, 2); assert.equal(c.progress, undefined)
+})
+
+test('the absolute limit still stops a busy loop and identifies possible partial edits', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const room = team(() => new Promise(() => {}))
+  room.add([task('writer', [], ['src/cart.js'])])
+  const [p] = room.people
+  for (let i = 0; i < 3; i++) { t.mock.timers.tick(240_000); p.progress() }
+  t.mock.timers.tick(180_000)
+  assert.equal(p.state, 'error'); assert(p.controller.signal.aborted)
+  assert.match(room.posts.at(-1).text, /15 минут.*частичные/)
+  assert.equal(room.turns, 1); assert.equal(room.followUpsLeft, 18)
+})
+
+test('direct requests queued before or sent after timeout reach the coordinator without a restart', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const room = team(() => new Promise(() => {}))
+  room.add([task('writer'), task('other')])
+  room.post('user', 'writer', 'queued request')
+  room.post('core', 'all', 'everyone')
+  t.mock.timers.tick(300_000)
+  assert.deepEqual(room.post('core', '@writer', 'late request'), { sent: [], deferred: ['writer'], forwardedTo: 'core' })
+  const forwarded = room.posts.filter(p => p.kind === 'handoff')
+  assert.deepEqual(forwarded.map(p => [p.from, p.to, p.text.split('\n').at(-1)]),
+    [['user', ['core'], 'queued request'], ['core', ['core'], 'late request']])
+  assert.equal(room.turns, 2); assert.equal(room.followUpsLeft, 18); assert.equal(room.busy, false)
+  assert.throws(() => room.post('user', 'typo', 'not a worker'))
+})
+
+test('a one-person broadcast or role message is not a duplicate direct request on timeout', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const room = team(() => new Promise(() => {}))
+  room.add([task('writer')])
+  room.post('core', 'all', 'broadcast')
+  room.post('core', 'role:Разработчик', 'group')
+  room.post('user', '@writer', 'direct')
+  t.mock.timers.tick(300_000)
+  const forwards = room.posts.filter(p => p.kind === 'handoff')
+  assert.equal(forwards.length, 1); assert.match(forwards[0].text, /direct$/)
+  assert.equal(room.turns, 1); assert.equal(room.followUpsLeft, 18)
 })
 
 test('wake a waiting coordinator for peer questions, but not unrelated traffic', async () => {

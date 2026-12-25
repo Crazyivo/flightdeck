@@ -28,12 +28,19 @@ async function ignores(dir, prefix) {
   catch (e) { return e.code === 'ENOENT' ? [] : null }
   const rules = []
   for (let line of text.split(/\r?\n/)) {
-    line = line.trim().replace(/\/$/, '')
+    line = line.replace(/(?<!\\) +$/, '').replace(/\/$/, '')
     if (!line || /^[!#]/.test(line)) continue
     if (rules.length >= 128 || line.length > 160) return null
     const local = line.includes('/')
-    const pattern = line.replace(/^\//, '')
-    rules.push((file, name) => path.matchesGlob(local ? file.slice(prefix.length) : name, pattern))
+    const pattern = line.replace(/^\//, '').replace(/\\([ !#])/g, '$1')
+    // Literal rules (including escaped leading ! and #) do not need a glob
+    // parser. Keep rules with a slash relative to the declaring directory.
+    const glob = /[*?\[]/.test(pattern), key = pattern.toLowerCase()
+    rules.push((file, name) => {
+      const target = local ? file.slice(prefix.length) : name
+      if (glob) return path.matchesGlob(target, pattern)
+      return process.platform === 'win32' ? target.toLowerCase() === key : target === pattern
+    })
   }
   return rules
 }
@@ -64,16 +71,21 @@ export async function scan(directory, signal) {
       !await lstat(directory).then(stat => stat.isDirectory(), () => false)) {
     return { files, checks: {}, partial: true }
   }
-  for (let i = 0; i < queue.length; i++) {
-    signal?.throwIfAborted()
-    const { prefix, rules } = queue[i], dir = path.join(directory, prefix)
+  // Overlap directory I/O without opening an entire tree at once. Children
+  // inherit their parent's complete ignore rules before joining the queue.
+  let full = false
+  async function visit({ prefix, rules }) {
+    const dir = path.join(directory, prefix)
     try {
-      if (prefix && await lstat(path.join(dir, '.git')).catch(e => e.code !== 'ENOENT')) continue
+      if (prefix && await lstat(path.join(dir, '.git')).catch(e => e.code !== 'ENOENT')) return
+      if (signal?.aborted || full) return
       const local = await ignores(dir, prefix)
-      if (!local) { partial = true; continue }
+      if (!local) { partial = true; return }
+      if (signal?.aborted || full) return
       const filters = rules.concat(local)
       for await (const entry of await opendir(dir)) {
-        if (++visited > 12000 || files.length >= 5000 || signal?.aborted) return { files, checks: commands(root, scripts), partial: true }
+        if (signal?.aborted) return
+        if (++visited > 12000 || files.length >= 5000) { full = true; return }
         const name = entry.name, file = prefix + name
         if (excluded.test(name) || /\.env(?:\.|$)/i.test(name) || entry.isSymbolicLink() || filters.some(f => f(file, name))) continue
         if (!prefix) root.add(name)
@@ -89,7 +101,14 @@ export async function scan(directory, signal) {
       }
     } catch { partial = true }
   }
-  return { files: files.sort(), checks: commands(root, scripts), partial }
+  for (let i = 0; i < queue.length && !full;) {
+    signal?.throwIfAborted()
+    const batch = queue.slice(i, i + 6)
+    i += batch.length
+    await Promise.all(batch.map(visit))
+  }
+  signal?.throwIfAborted()
+  return { files: files.sort(), checks: commands(root, scripts), partial: partial || full }
 }
 
 // One bounded, lazily refreshed snapshot shared by all chats and workers here.
@@ -99,30 +118,43 @@ export class Project {
     this.signal = signal
     this.expires = 0
   }
-  invalidate() { this.expires = 0 }
-  async get() {
-    if (!this.pending && this.expires <= Date.now()) {
-      this.expires = Date.now() + 30_000
-      this.pending = scan(this.directory, this.signal).then(result => {
-        this.snapshot = result
-      }).catch(() => {
-        this.expires = 0
-        this.snapshot = { files: [], checks: {}, partial: true }
-      }).finally(() => { this.pending = undefined })
-    }
-    if (this.pending) {
-      await this.pending
-      // A change may arrive while a shared scan is reading the old manifest.
-      if (this.expires === 0 && !this.signal?.aborted && !this.snapshot.partial) return this.get()
-    }
-    return this.snapshot
+  invalidate(edited) {
+    // An in-place change to a known source cannot change the path index.
+    // Never extend its TTL, or skip a refresh during an in-flight scan.
+    if (!this.pending && this.expires > Date.now() && edited?.length &&
+        edited.every(file => this.snapshot.files.includes(file))) return
+    this.expires = 0
+  }
+  async get(retry = true) {
+    if (this.pending) return this.pending
+    if (this.expires > Date.now()) return this.snapshot
+    this.expires = Date.now() + 30_000
+    this.pending = scan(this.directory, this.signal).then(result => {
+      this.pending = undefined
+      // Share one retry. Under continuous edits never publish a stale file list
+      // or hold the model indefinitely; leave the cache expired for the next call.
+      if (!this.expires && retry && !this.signal?.aborted) return this.get(false)
+      if (!this.expires || this.signal?.aborted) result = { files: [], checks: {}, partial: true }
+      this.snapshot = result
+      return result
+    }, () => {
+      this.pending = undefined
+      this.expires = 0
+      this.snapshot = { files: [], checks: {}, partial: true }
+      return this.snapshot
+    })
+    return this.pending
   }
 }
 
-const words = s => s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[\p{L}\d]{2,}/gu) ?? []
-const aliases = { авторизац: 'auth', вход: 'login', корзин: 'cart', заказ: 'order', профил: 'profile',
-  пользовател: 'user', сесси: 'session', настрой: 'settings', токен: 'token', оплат: 'payment', поиск: 'search' }
-const common = new Set(['the', 'for', 'and', 'file', 'test', 'tests', 'spec', 'src', 'ts', 'js', 'md', 'json', 'tsx', 'css', 'html', 'app'])
+const words = s => s.replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2').replace(/([\p{Ll}\d])(\p{Lu})/gu, '$1 $2')
+  .toLowerCase().match(/[\p{L}\d]{2,}/gu) ?? []
+const aliases = Object.entries({ авторизац: 'auth', аутентификац: 'auth', вход: 'login', корзин: 'cart', заказ: 'order',
+  профил: 'profile', пользовател: 'user', сесси: 'session', настройк: 'settings', токен: 'token', оплат: 'payment',
+  платеж: 'payment', платёж: 'payment', поиск: 'search' })
+const common = new Set(`the for and in on of is to it or an as at from by with this that all please fix check run add update
+  code bug project file files test tests spec src app lib index npm pnpm yarn bun build lint typecheck ts js jsx tsx md json css html
+  на по из для это как файл файлы тест тесты проверь исправь запусти`.split(/\s+/))
 // Reuse the token index across chats and workers. Replacing a snapshot also
 // drops its index; no file content or user queries are retained here.
 const indexes = new WeakMap()
@@ -131,30 +163,79 @@ function lookup(files) {
   if (index) return index
   index = new Map()
   for (const file of files) {
-    const name = path.posix.basename(file).toLowerCase()
-    for (const term of new Set([...words(file), name])) {
+    if (!visible(file)) continue
+    const name = path.posix.basename(file), stem = name.slice(0, name.lastIndexOf('.'))
+    const leaf = new Set(words(stem)), terms = new Set([...leaf, ...words(file.slice(0, -name.length))])
+    const entry = { file, stem: stem.toLowerCase(), leaf, terms }
+    for (const term of [name.toLowerCase(), ...terms]) {
+      if (common.has(term)) continue
       if (!index.has(term)) index.set(term, [])
-      index.get(term).push(file)
+      index.get(term).push(entry)
     }
   }
   indexes.set(files, index)
   return index
 }
-export function suggest(files, text, recent, count) {
-  const query = text.slice(0, 4000).replaceAll('\\', '/').toLowerCase()
-  const terms = new Set(words(text.slice(0, 4000)).filter(w => !common.has(w)).slice(0, 64))
-  for (const [stem, term] of Object.entries(aliases)) if (query.includes(stem)) terms.add(term)
-  const last = new Set(recent), ranked = [], index = lookup(files), candidates = new Set()
-  for (const term of [...terms, ...query.split(/[\s/"'`<>(),;:]+/)]) {
-    for (const file of index.get(term) ?? []) candidates.add(file)
+
+// An explicit source reference scopes the search, even when it is absent or
+// ignored. Never fall back to neighbours just because a directory matches.
+function references(query) {
+  const refs = new Set()
+  for (const token of query.match(/`[^`\n]+`|"[^"\n]+"|[^\s"'`«»<>()\[\]{},;:!?=#|]+/gu) ?? []) {
+    const ref = token.replace(/^[`"]|[`"]$/g, '').replace(/(?:\.+|:\d+(?::\d+)?)$/, '')
+    if (source.test(ref)) refs.add(ref)
   }
-  for (const file of candidates) {
-    const name = path.posix.basename(file), lower = file.toLowerCase()
-    let score = query.includes(lower) ? 100 : query.includes(name.toLowerCase()) ? 50 : 0
-    for (const word of new Set(words(file))) if (terms.has(word)) score += name.toLowerCase().includes(word) ? 8 : 3
-    if (!score) continue
-    if (last.has(file)) score += 2
-    if (/\b(test|spec)\b/.test(lower)) score++
+  return refs
+}
+
+export function suggest(files, text, recent, count) {
+  if (!files.length || count <= 0) return []
+  const query = text.slice(0, 4000).replaceAll('\\', '/'), refs = references(query)
+  if (refs.size === 1) {
+    const [ref] = refs, target = ref.replace(/^\.\//, '')
+    if (ref.includes('/') && visible(target) && files.includes(target)) return [target]
+  }
+  const terms = new Set(words(query).filter(w => !common.has(w)).slice(0, 64))
+  for (const word of [...terms]) {
+    const alias = aliases.find(([stem]) => word.startsWith(stem))
+    if (alias) terms.add(alias[1])
+  }
+  if (!refs.size && !terms.size) return []
+  const last = new Set(recent), ranked = [], index = lookup(files), candidates = new Set()
+  for (const ref of refs) {
+    const target = ref.replace(/^\.\//, ''), lower = target.toLowerCase()
+    const entries = index.get(path.posix.basename(lower)) ?? []
+    const exact = ref.includes('/') && entries.find(entry => entry.file === target)
+    if (exact) candidates.add(exact)
+    else if (ref.includes('/')) {
+      for (const entry of entries) if (entry.file.toLowerCase() === lower) candidates.add(entry)
+    } else {
+      // If the user qualified a basename, omit same-name files in unrelated folders.
+      const matches = entries.filter(entry => [...entry.terms].some(t => !entry.leaf.has(t) && terms.has(t)))
+      for (const entry of matches.length ? matches : entries) candidates.add(entry)
+    }
+  }
+  if (!refs.size) for (const term of terms) {
+    for (const entry of index.get(term) ?? []) candidates.add(entry)
+  }
+  // Running or protecting tests does not make a test file the target of an edit.
+  const topic = query.replace(/\b(?:npm|pnpm|yarn|bun)(?: run)? test\b|\b(?:run|execute) (?:the )?tests?\b|(?:запусти|прогони) тесты/giu, '')
+    .replace(/\b(?:do not|don['’]t|never) (?:edit|change|touch|modify) (?:the )?tests?\b|не (?:меняй|трогай|изменяй|правь) тесты|тесты не (?:меняй|трогай|изменяй|правь)/giu, '')
+  const testing = /\b(?:tests?|spec)\b|тест/iu.test(topic)
+  let best = 0
+  for (const { file, stem, leaf, terms: parts } of candidates) {
+    let hits = 0, names = 0
+    for (const part of parts) if (terms.has(part)) {
+      hits++
+      if (leaf.has(part)) names++
+    }
+    const test = /\b(?:tests?|spec)\b/i.test(file)
+    // Prefer covering the whole topic, then an exact stem, then name tokens.
+    // Recency can break ties, but never introduces a weaker candidate.
+    const strength = refs.size ? 0 : hits * 3 + (terms.has(stem) || testing && test ? 2 : names ? 1 : 0)
+    if (strength < best) continue
+    if (strength > best) { best = strength; ranked.length = 0 }
+    const score = hits * 8 + names * 4 + (refs.has(file) ? 4 : 0) + (last.has(file) ? 2 : 0) + (test === testing ? 1 : 0)
     ranked.push({ file, score })
   }
   ranked.sort((a, b) => b.score - a.score || a.file.length - b.file.length)

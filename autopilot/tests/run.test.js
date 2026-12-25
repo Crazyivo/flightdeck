@@ -71,6 +71,29 @@ test('failed recheck exhausts the small repair budget', () => {
   const r = start(); plan(r); check(r); fail(r); check(r); fail(r)
   assert.equal(r.phase, 'failed'); assert.equal(r.remind(), false); assert.throws(() => check(r))
 })
+
+test('negative test instructions override a conflicting plan without suppressing separate requests', () => {
+  for (const text of ['Не запускай тесты', 'Тесты не запускать', 'Без тестов', 'Do not run npm test', 'Skip tests', 'Don’t run tests',
+    'Не запускай проверки', 'Ничего не запускай', 'Do not run anything', 'No checks']) {
+    const r = new Run('root', 1, budgetSettings(), {}, text)
+    plan(r); check(r); r.observe({ tool: 'read', status: 'completed' })
+    assert(!r.needsTests, text); r.advance({ action: 'pass', note: 'Проверено чтением' })
+  }
+  for (const text of ['Как запустить тесты?', 'Explain npm test', 'Открой pytest.ini', 'Проверь test.js']) {
+    assert(!new Run('root', 1, budgetSettings(), {}, text).needsTests, text)
+  }
+  for (const text of ['Не меняй тесты и запусти npm test', 'Do not edit tests but run tests', 'Прогнать тесты']) {
+    assert(new Run('root', 1, budgetSettings(), {}, text).needsTests, text)
+  }
+})
+
+test('AutoPilot rejects contradictory exit codes, interrupted checks and error results', () => {
+  for (const result of [{ metadata: { exitCode: 0, exit: 1 } }, { metadata: { exit: 0, signal: 'SIGTERM' } },
+    { metadata: { exit: 0, timedOut: true } }, { isError: true, metadata: { exit: 0 } }]) {
+    const r = start(); plan(r); check(r); r.observe({ tool: 'shell', status: 'completed', result })
+    assert.throws(() => pass(r))
+  }
+})
 test('stop, failure and blocker prevent synthetic restarts', () => {
   for (const outcome of ['interrupted', 'failed', 'succeeded']) {
     const r = start(); plan(r); r.close(outcome); assert.equal(r.remind(), false)

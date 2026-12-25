@@ -30,7 +30,20 @@ const labels = {
 }
 const final = new Set(['passed', 'blocked', 'failed', 'limit', 'stopped', 'error', 'incomplete'])
 const edits = new Set(['patch', 'apply_patch', 'write', 'edit'])
-const needsTests = /\b(?:run|rerun|execute) (?:the |all )?(?:unit |integration )?tests?\b|\b(?:npm|bun|pnpm|yarn|go|cargo|dotnet) (?:run )?test\b|\bpytest\b|\bnode --test\b|(?:запуст|прогон|прогна|прогони|проверь|выполни)[^.!?\n]{0,36}тест/i
+// AutoPilot is also distributed as a standalone plugin. Keep test intent local
+// and cover the shared Russian and English cases in both plugins' tests.
+const tests = /\b(?:run|rerun|execute) (?:(?:the|all|unit|integration|e2e) ){0,3}tests?\b(?![.\/-])|\b(?:npm|bun|pnpm|yarn|go|cargo|dotnet) (?:run )?test\b(?![:-])|\b(?:pytest|node --test|python -m unittest)\b(?![.\/-])|(?:запусти(?:ть)?|запускай|прогон(?:и|ять)|прогнать|пройти|пройди|проверь|проверить|выполни(?:ть)?) (?:[\p{L}\d-]+ ){0,3}тест(?:ы|ов|а)?(?!\p{L})/iu
+const clauses = /[,;!?\n]|\.(?=\s|$)|\s+(?:but|но|а)\s+|\s+(?:and|и)\s+(?=не |don['’]t |do not |run |execute |запуст|проверь|прогони|выполни)/i
+const prohibited = /(?:^|\s)(?:не (?:надо |нужно )?(?:запуска|запусти|выполня|проводи|прогон|прогна|проверя)|без (?=запуска|проверок|тест)|пропусти |запрещено |(?:do not|don['’]t|never) (?:run|execute|rerun|test)|skip |avoid |without (?=running|tests?|checks?)|no (?:tests?|commands?|checks?)\b)/i
+const skip = /(?:^|\s)(?:не|без|как|расскажи|объясни|do not|don['’]t|never|how to|explain|what does|no need|without) /i
+function testIntent(text) {
+  let needed = false
+  for (const part of text.replace(/`/g, '').replace(/[ \t]+/g, ' ').split(clauses)) {
+    if (prohibited.test(part) && /\b(?:tests?|pytest|unittest|checks?|commands?|shell|anything)\b|тест|команд|проверок|проверки(?! типов)|ничего не запускай/i.test(part)) return 'skip'
+    if (!skip.test(part) && tests.test(part)) needed = true
+  }
+  return needed ? 'run' : ''
+}
 export class Run {
   constructor(sessionID, started, { preset, budgets }, initial, request = '') {
     this.sessionID = sessionID
@@ -48,7 +61,8 @@ export class Run {
     this.accounts = new Map([[sessionID, { base: total(initial), steps: 0, counted: 0 }]])
     this.receipts = new Set()
     this.checks = new Set()
-    this.needsTests = needsTests.test(request)
+    this.testIntent = testIntent(request)
+    this.needsTests = this.testIntent === 'run'
     this.failedCheck = false
   }
   get final() { return final.has(this.phase) }
@@ -86,8 +100,9 @@ export class Run {
     }
     if (['question', 'swarm', 'swarm_wait', 'read_board', 'skill'].includes(tool)) return
     const m = result?.metadata ?? {}
-    const code = m.exitCode ?? m.exit ?? m.code
-    if (status !== 'completed' || (tool === 'shell' && (code !== 0 || m.background === true || input?.background === true))) {
+    const codes = [m.exitCode, m.exit, m.code].filter(code => code !== undefined)
+    if (status !== 'completed' || result?.error || result?.isError || (tool === 'shell' &&
+        (!codes.length || codes.some(code => code !== 0) || m.background || input?.background || m.signal || m.timedOut || m.aborted || m.cancelled))) {
       this.failedCheck = true
     } else this.checks.add(tool)
   }
@@ -98,7 +113,7 @@ export class Run {
       if (this.phase !== 'plan' || !Array.isArray(plan) || plan.length < 1 || plan.length > 6 ||
           plan.some(s => typeof s !== 'string' || !s.trim() || s.length > 120)) throw Error('Нужен один план из 1–6 коротких пунктов.')
       this.plan = plan.map(s => s.trim())
-      this.needsTests ||= this.plan.some(s => needsTests.test(s))
+      this.needsTests ||= this.testIntent !== 'skip' && this.plan.some(s => testIntent(s) === 'run')
       this.phase = 'work'
     } else if (action === 'blocked' && detail) this.phase = 'blocked'
     else if (action === 'check' && ['work', 'fix'].includes(this.phase)) {

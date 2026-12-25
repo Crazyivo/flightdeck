@@ -24,7 +24,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp)
     $files = @(Get-ChildItem -LiteralPath (Join-Path $pack 'plugins') -File -Recurse -Force)
-    if ($files.Count -ne 34) { throw 'Unexpected package contents' }
+    if ($files.Count -ne 35) { throw 'Unexpected package contents' }
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'token-meter'))
     $conflict = Join-Path $root 'token-meter\init.ts'
     [IO.File]::WriteAllText($conflict, 'existing')
@@ -50,7 +50,7 @@ try {
     & $installer Install
     if (!(Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.config\opencode\plugins\mission-control\plugin.toml'))) { throw 'Wrong default path' }
     & $installer Uninstall
-    Write-Host 'PASS: checksum, paths, 34 files, conflicts, repeated install/removal, unrelated plugins'
+    Write-Host 'PASS: checksum, paths, 35 files, conflicts, repeated install/removal, unrelated plugins'
 } finally {
     $env:XDG_CONFIG_HOME = $beforeConfig
     $env:USERPROFILE = $beforeHome

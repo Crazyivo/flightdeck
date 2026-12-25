@@ -18,7 +18,7 @@ async function setup(t, options = {}) {
   const location = { directory: dir }, root = { agent: 'build', location, time: { busy: 100 } }
   const sessions = { root }, hook = (name, fn) => { hooks[name] = fn }
   let api, id = 0
-  const rpc = () => ({ async state() { if (!options.room) throw Error('Swarm unavailable'); return options.room } })
+  const rpc = () => ({ async state() { if (!options.room) throw Error('Swarm unavailable'); return options.board?.() ?? options.room } })
   rpc.register = (def, methods) => {
     assert.equal(def.id, 'accelerator'); api = methods
     return { events: { emit: async (_, data) => changed.push(data) } }
@@ -29,7 +29,7 @@ async function setup(t, options = {}) {
       store.set(k, value)
     } },
     agent: { list: async () => ({ data: ['build', 'autopilot'].map(id => ({ id, permissions: options.rules ?? [] })) }) },
-    permission: { assert: async args => { calls.push(args); if (options.deny) throw Error('denied') } },
+    permission: { assert: async args => { calls.push(args); if (options.deny) throw Error('denied'); await options.authorize?.(args) } },
     session: { hook, get: async ({ sessionID }) => sessions[sessionID] }, tool: { hook },
     event: { async *subscribe({ signal }) { for await (const [e] of on(events, 'event', { signal })) yield e } },
   })
@@ -78,10 +78,93 @@ test('invalid configuration and failed writes never replace active settings', as
   const options = {}, h = await setup(t, options)
   await assert.rejects(h.configure({ mode: 'constructor' }))
   await assert.rejects(h.configure({ note: 'a'.repeat(481) }))
+  await assert.rejects(h.configure({ suggestions: 'false' }))
   options.fail = true
   await assert.rejects(h.configure({ mode: 'maximum' }))
   assert.equal((await h.state()).mode, 'balanced'); assert((await h.state()).storageError)
   options.fail = false; await h.configure({ mode: 'fast' }); assert(!(await h.state()).storageError)
+})
+
+test('path suggestions are per project and pinned; disabling keeps notes, worker limits and checks', async t => {
+  const room = { enabled: true, people: [{ sessionID: 'w' }] }
+  const h = await setup(t, { room })
+  assert.equal((await h.state()).suggestions, true)
+  await h.configure({ note: 'Use integer cents', mode: 'maximum' })
+  assert.match(await h.context(), /"paths"/)
+  await h.configure({ suggestions: false })
+  assert.equal((await h.state()).run.suggestions, true)
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  assert.match(await h.context('w'), /"paths"/)
+  h.sessions.root.time.busy = 200
+  for (const id of ['root', 'w']) {
+    const prompt = await h.context(id)
+    assert.match(prompt, /integer cents/); assert.doesNotMatch(prompt, /cart\.js|"paths"/)
+  }
+  const state = await h.state()
+  assert.equal(state.run.suggestions, false); assert.deepEqual(state.run.hints, []); assert.equal(state.run.hintCount, 0)
+  assert.deepEqual(state.commands, ['npm test']); assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 6)
+  await h.tool('edit', { path: 'cart.js' }, 0, 'w')
+  assert.match(await h.context(), /Pending: npm test/)
+  const restored = await setup(t, h)
+  assert.equal((await restored.state()).suggestions, false)
+  assert.equal((await restored.configure({ forget: true })).suggestions, false)
+  await restored.configure({ suggestions: true }); assert.match(await restored.context(), /cart\.js/)
+})
+
+test('concurrent contexts share preparation; each worker stops receiving paths after its own read', async t => {
+  const room = { enabled: true, people: [{ sessionID: 'w' }] }
+  const h = await setup(t, { room })
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  const prompts = await Promise.all([h.context(), h.context()])
+  assert.equal(prompts[0], prompts[1]); assert.equal(h.calls.length, 2)
+  await h.context('w'); await h.tool('read', { path: 'cart.js' }, 0, 'w')
+  assert.doesNotMatch(await h.context('w'), /cart\.js/)
+  assert.match(await h.context(), /cart\.js/); assert.equal((await h.state()).run.reads, 0)
+  await h.tool('read', { path: 'cart.js' }); assert.doesNotMatch(await h.context(), /cart\.js/)
+  assert.equal((await h.state()).run.hintHits, 1)
+})
+
+test('Build avoids repeating an exact user command, but still reports real failures', async t => {
+  const h = await setup(t), prompt = () => h.context('root', 'Исправь cart.js и запусти `npm test`.')
+  assert.equal(await prompt(), '')
+  await h.tool('edit', { path: 'cart.js' }); assert.equal(await prompt(), '')
+  assert.equal((await h.state()).run.checks[0].status, 'pending')
+  await h.tool('shell', { command: 'npm test' }, 1); assert.match(await prompt(), /Pending: npm test/)
+  await h.tool('shell', { command: 'npm test' }); assert.equal(await prompt(), '')
+  assert((await h.state()).run.complete)
+})
+
+test('an old permission check cannot restore revoked paths or leak a saved project note', async t => {
+  const options = {}, h = await setup(t, options)
+  await h.configure({ note: 'private project context' }); await h.context()
+  const slow = Promise.withResolvers(), entered = Promise.withResolvers()
+  options.authorize = async () => { entered.resolve(); await slow.promise }
+  const reload = h.api.refresh({ sessionID: 'root' })
+  await entered.promise
+  h.sessions.root.permissions = [{ action: 'read', resource: '*', effect: 'deny' }]
+  assert.equal(await h.context(), '')
+  slow.resolve()
+  const state = await reload
+  assert(!state.indexing); assert.equal(state.note, ''); assert.deepEqual(state.run.hints, [])
+  assert.equal(await h.context(), '')
+})
+
+test('an in-flight review cannot certify a later edit even if the old reviewer approved', async t => {
+  const room = { enabled: true, people: [{ sessionID: 'r' }], reviewerID: 'r', review: 'working' }
+  const options = { room }, h = await setup(t, options)
+  h.sessions.root.agent = 'autopilot'
+  h.sessions.r = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  await h.configure({ mode: 'maximum' }); await h.context(); await h.context('r')
+  await h.tool('edit', { path: 'cart.js' }); await h.tool('shell', { command: 'npm test' })
+  await h.tool('swarm', { action: 'review' }); await h.tool('read', { path: 'cart.js' }, 0, 'r')
+  const slow = Promise.withResolvers(), entered = Promise.withResolvers()
+  options.board = () => { entered.resolve(); return slow.promise }
+  const pass = h.tool('autopilot', { action: 'pass' })
+  await entered.promise
+  await h.tool('edit', { path: 'cart.js' }); await h.tool('shell', { command: 'npm test' })
+  slow.resolve({ ...room, review: 'approved' })
+  await assert.rejects(pass, /одобрения/)
+  assert.equal((await h.state()).run.review, 'pending'); assert(!(await h.state()).run.complete)
 })
 
 test('passive state avoids scanning; explicit refresh rechecks access, hints and command results', async t => {
@@ -113,7 +196,8 @@ test('no index for restricted agents or sessions, no delegation, no interference
   const restricted = await setup(t); restricted.sessions.root.permissions = [rule]
   assert.doesNotMatch(await restricted.context(), /cart\.js/); assert.deepEqual(restricted.calls, [])
   const denied = await setup(t, { deny: true })
-  await assert.rejects(denied.context(), /denied/); assert.equal((await denied.state()).count, 0)
+  assert.equal(await denied.context(), ''); assert.equal((await denied.state()).count, 0)
+  assert.equal(await denied.context(), ''); assert.equal(denied.calls.length, 1)
   for (const extra of [{ agent: 'plan' }, { parentID: 'root' }, { metadata: { swarmOwner: 'root' } }, { location: { directory: tmpdir() } }]) {
     h.sessions.other = { ...h.sessions.root, ...extra }
     assert.equal(await h.context('other'), '')

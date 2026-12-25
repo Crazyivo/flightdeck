@@ -1,17 +1,17 @@
 {
   "name": "opencode-accelerator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./server.js",
     "./gui-experimental": "./gui/plugin.toml"
   },
-  "files": ["server.js", "project.js", "run.js", "gui"],
+  "files": ["server.js", "project.js", "discovery.js", "run.js", "gui"],
   "scripts": {
     "test": "node --test tests/*.test.js",
     "typecheck": "tsc -p gui",
-    "build": "node --check server.js && node --check project.js && node --check run.js && npm run typecheck"
+    "build": "node --check server.js && node --check project.js && node --check discovery.js && node --check run.js && npm run typecheck"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",

@@ -6,14 +6,16 @@ type Run = {
   mode: Mode; active: boolean; elapsed: number; times: { model: number; tools: number; wait: number; repair: number }
   fixes: number; hints: string[]; outcome: string; manual: boolean; complete: boolean
   checks: { name: string; status: Status }[]; review: "" | Status
+  reads?: number; searches?: number; firstReadMs?: number; hintHits?: number; hintCount?: number
 }
 export type State = {
   sessionID: string; mode: Mode; note: string; repairs: string[]; runners: string[]; count: number; partial: boolean
-  commands: string[]; run?: Run; storageError: boolean; monitoring: boolean; indexing: boolean
+  commands: string[]; run?: Run; storageError: boolean; monitoring: boolean; indexing: boolean; suggestions?: boolean
 }
 type Actions = {
   editor: Editor; memory: boolean; confirming: boolean; saving: boolean; error: boolean
   page: (memory: boolean) => void; select: (mode: Mode) => void; save: () => void; forget: () => void; refresh: () => void
+  suggest: (enabled: boolean) => void
 }
 const modes = { fast: "Fast", balanced: "Balanced", maximum: "Maximum" }
 const help = {
@@ -35,12 +37,54 @@ export function gauge(size: number) {
   ] })
 }
 
-function check(name: string, status: Status) {
-  const label = { pending: "Ожидается", failed: "Не прошла", passed: "Выполнено" }[status]
+function check(name: string, status: Status, review = false) {
+  const label = review ? { pending: "Не завершено", failed: "Нет одобрения", passed: "Одобрено" }[status]
+    : { pending: "Нет результата", failed: "Ошибка", passed: "Успешно" }[status]
+  const failed = status === "failed"
   return ui.row(row, [
-    ui.icon(status === "passed" ? "circle-check" : status === "failed" ? "circle-exclamation" : "dash", { size: 15, color: ink }),
+    ui.icon(status === "passed" ? "circle-check" : failed ? "circle-exclamation" : "dash", { size: 15, color: ink }),
     ui.text(name, { grow: 1, minW: 0, size: 12, color: ink, truncate: true, help: name, selectable: true }),
-    ui.text(label, { color: muted, size: 12 }),
+    ui.text(label, { color: failed ? ink : muted, size: 12, weight: failed ? "semibold" : "regular" }),
+  ])
+}
+
+function checks(run: Run, stale: boolean) {
+  const total = run.checks.length, passed = run.checks.filter(item => item.status === "passed").length
+  const failed = run.checks.some(item => item.status === "failed")
+  function summary() {
+    if (failed) return "Проверки не прошли"
+    if (run.review === "failed") return "Ревью не пройдено"
+    if (run.review && run.review !== "passed") return "Ревью не завершено"
+    if (run.manual) return "Нужна ручная проверка"
+    if (!total) return "Нет результатов проверок"
+    if (stale) return "Последние результаты"
+    if (run.outcome === "failed") return "Ошибка задачи"
+    if (run.outcome === "interrupted") return "Задача прервана"
+    return run.complete && passed === total ? "Проверки пройдены" : "Проверки не завершены"
+  }
+  return ui.col({ w: "full", gap: 7 }, [
+    ui.row({ ...row, wrap: true }, [
+      ui.text(summary(), { role: failed || run.review === "failed" ? "alert" : "heading", color: ink, size: 13, weight: "semibold", grow: 1, wrap: true }),
+      total > 0 && ui.text(`Прошло команд: ${passed} из ${total}`, { color: muted, size: 12, tabular: true }),
+    ]),
+    ...run.checks.map(item => check(item.name, item.status)),
+    !!run.review && check("Ревью Swarm", run.review, true),
+    run.manual && detail("Команды не определены. Проверь результат вручную."),
+  ])
+}
+
+function discovery(run: Run) {
+  const counts: string[] = []
+  if (run.reads !== undefined) counts.push(`Прочитано файлов: ${run.reads}`)
+  if (run.searches !== undefined) counts.push(`Поисков: ${run.searches}`)
+  const offered = run.hintCount ?? run.hints.length
+  if (!counts.length && run.firstReadMs === undefined && run.hintHits === undefined) return
+  return ui.col({ w: "full", gap: 4 }, [
+    title("Поиск файлов · координатор"),
+    counts.length > 0 && ui.text(counts.join(" · "), { w: "full", wrap: true, color: muted, size: 12, tabular: true,
+      help: "Разные исходные файлы проекта и вызовы glob и grep. Действия исполнителей не входят в счётчики." }),
+    run.firstReadMs !== undefined && detail(`До первого чтения: ${time(run.firstReadMs)}`),
+    run.hintHits !== undefined && detail(offered ? `Прочитано файлов из подсказок: ${run.hintHits} из ${offered}` : "Подсказки путей не отправлялись."),
   ])
 }
 
@@ -72,25 +116,36 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
       ui.button({ key: "acc-memory", text: a.memory ? "К задаче" : "Память", variant: "ghost", size: "small", onPress: () => a.page(!a.memory) }),
       ui.button({ key: "acc-reload", label: "Обновить индекс", help: "Обновить индекс", icon: "refresh", variant: "ghost", size: "small", disabled: a.saving, onPress: a.refresh }),
     ]),
-    a.error && ui.text("Сервер не ответил. Проверь подключение и обнови индекс.", { role: "alert", w: "full", wrap: true, color: ink, size: 12 }),
+    a.error && ui.text("Сервер не ответил. Данные могли устареть. Обнови индекс.", { role: "alert", w: "full", wrap: true, color: ink, size: 12 }),
     !state && !a.error && detail("Читаю структуру проекта…"),
     state?.storageError && detail("Не удалось сохранить память. Проверь доступ к хранилищу OpenCode."),
     state && !state.monitoring && detail("События сервера недоступны. Время задачи может быть неточным."),
     state && (a.memory ? ui.col({ w: "full", gap: 10 }, [
       title("Заметка для этого проекта"),
-      detail("Модель и исполнители увидят заметку и пути к файлам в контексте. Не добавляй пароли и ключи."),
+      detail("Заметка доступна модели и исполнителям. Не добавляй пароли и ключи."),
       ui.field({ key: "acc-note", w: "full", h: 84, editor: a.editor, label: "Заметка о проекте", multiline: true, invalid, readOnly: a.saving,
         placeholder: "Например, где лежат компоненты…", onSubmit: a.save }),
       ui.row(row, [ui.text(`${text.length} / 480`, { size: 12, grow: 1, color: muted, tabular: true }),
         ui.button({ key: "acc-save", text: "Сохранить", disabled: invalid || a.saving || text === state.note, onPress: a.save })]),
+      typeof state.suggestions === "boolean" && ui.col({ w: "full", gap: 4 }, [
+        ui.row(row, [title("Подсказывать пути к файлам"),
+          ui.switch({ key: "acc-suggestions", label: "Подсказывать модели пути к файлам", checked: state.suggestions !== false,
+            disabled: a.saving, onChange: event => { if (typeof event.checked === "boolean") a.suggest(event.checked) } }),
+        ]),
+        detail("Для модели и исполнителей со следующей задачи."),
+      ]),
       rule(), title("Файлы после исправлений"), state.repairs.length ? paths(state.repairs) : detail("Здесь появятся пути после успешной перепроверки."),
       !!state.runners.length && detail(`Сохранённые команды: ${state.runners.join(", ")}`),
-      !!run?.hints.length && title("Подсказки по задаче"), !!run?.hints.length && paths(run.hints),
+      !!run?.hints.length && title("Подобранные файлы задачи"), !!run?.hints.length && paths(run.hints),
       (state.note || state.repairs.length > 0 || state.runners.length > 0) && ui.row(row, [
         ui.button({ key: "acc-forget", size: "small", variant: "outline", text: a.confirming ? "Удалить всю память" : "Очистить память", disabled: a.saving, onPress: a.forget }),
         a.confirming && ui.button({ key: "acc-cancel", size: "small", variant: "ghost", text: "Отмена", onPress: () => a.page(true) }),
       ]),
     ]) : ui.col({ w: "full", gap: 11 }, [
+      run && checks(run, a.error || !state.monitoring),
+      !state.indexing && detail(run ? "Индекс недоступен. Проверь разрешения на чтение проекта." : "Индекс и время появятся после первой задачи в Build или AutoPilot."),
+      state.indexing && !run?.manual && !run?.checks.length && detail(state.commands.length ? `В проекте доступны: ${state.commands.join(", ")}.` : "Команды проверки в корне проекта не найдены."),
+      run && rule(),
       ui.row(row, [title(run?.active ? "Режим следующей задачи" : "Режим проекта"),
         state.indexing && ui.text(`Файлов: ${state.count}${state.partial ? "+" : ""}`, { size: 12, color: muted, tabular: true })]),
       ui.row({ ...row, pad: 3, gap: 3, fill: "surface-2", radius: 9 }, (["fast", "balanced", "maximum"] as const).map(mode => {
@@ -101,13 +156,8 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
           ui.text(modes[mode], { color: selected ? "bg-base" : muted, size: 12, weight: "medium" }),
         ])
       })),
-      detail(help[state.mode]), state.partial && state.indexing && detail("Часть файлов недоступна или достигнут лимит индекса."), rule(),
-      run && timing(run, width), run && rule(),
-      title(run?.complete ? "Команды прошли" : "Проверки"),
-      ...(run?.checks ?? []).map(item => check(item.name, item.status)),
-      !!run?.review && check("Ревью Swarm", run.review),
-      !state.indexing && detail(run ? "Индекс недоступен. Проверь разрешения на чтение проекта." : "Индекс и время появятся после первой задачи в Build или AutoPilot."),
-      run?.manual ? detail("Команды не определены. Проверь результат вручную.") : state.indexing && !run?.checks.length && detail(state.commands.length ? `В проекте доступны: ${state.commands.join(", ")}.` : "Команды проверки в корне проекта не найдены."),
+      detail(help[state.mode]), state.partial && state.indexing && detail("Часть файлов недоступна или достигнут лимит индекса."),
+      run && rule(), run && timing(run, width), run && discovery(run),
     ])),
   ])
 }

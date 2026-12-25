@@ -22,8 +22,8 @@ async function setup(t, policy = async () => { throw Error('Accelerator unavaila
       rpc = methods
       return { events: { emit: async (_, e) => changed.push(e.sessionID) } }
     } }),
-    event: { async *subscribe({ signal }) {
-      for await (const [e] of on(events, 'event', { signal })) yield e
+    event: { async *subscribe({ signal, types }) {
+      for await (const [e] of on(events, 'event', { signal })) if (types.includes(e.type)) yield e
     } },
     tool: { hook, transform: fn => fn({ add: spec => { tools[spec.name] = spec } }) },
     permission: { hook },
@@ -111,7 +111,10 @@ test('Accelerator policy is applied once; the independent reviewer cannot edit o
   h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed' })
   s.answer = 'REVIEW_OK\nVerified list.ts'; s.release()
   assert.equal((await h.call(owner, 'swarm_wait', {})).review, 'approved')
-  await ask(); await tick(); s.release()
+  await ask(); await tick()
+  h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed', result: { metadata: { type: 'directory' } } })
+  h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed', result: { isError: true } })
+  s.release()
   assert.equal((await h.call(owner, 'swarm_wait', {})).review, 'changes')
   assert.deepEqual(calls, [owner]); assert.equal(h.prompts[1].sessionID, sessionID)
 })
@@ -150,6 +153,46 @@ test('workers inherit model and permissions, can only edit owned files, and stop
   assert.deepEqual(h.interrupted, [owner, sessionID])
   assert.equal(s.archived, true)
   assert.ok(h.changed.every(id => id === owner))
+})
+
+test('worker events and tools refresh only their own idle deadline, even with a queue', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const h = await setup(t, async () => ({ parallel: 2 })), owner = await h.start()
+  const extra = name => ({ ...worker, name, focus: name, files: [] })
+  await h.call(owner, 'swarm', { action: 'add', tasks: [worker, extra('second'), extra('third')] })
+  await tick()
+  const [a,b] = h.prompts.map(p => p.sessionID)
+  t.mock.timers.tick(240_000)
+  h.events.emit('event', { type: 'session.step.streamed', data: { sessionID: a } })
+  h.events.emit('event', { type: 'session.step.ended', data: { sessionID: owner } })
+  await tick(); t.mock.timers.tick(60_000); await tick()
+  assert.deepEqual(h.interrupted, [b]); assert.equal(h.prompts.length, 3)
+  const c = h.prompts[2].sessionID
+  t.mock.timers.tick(180_000)
+  h.hooks['execute.before']({ sessionID: a, tool: 'read', input: { path: 'list.ts' } })
+  h.hooks['execute.after']({ sessionID: a, tool: 'read', status: 'completed' })
+  t.mock.timers.tick(90_000)
+  h.sessions.get(a).release(); h.sessions.get(c).release(); await tick()
+  const result = await h.call(owner, 'swarm_wait', {})
+  assert.deepEqual(result.members.map(p => p.state), ['done', 'error', 'done'])
+  t.mock.timers.tick(1_000_000); assert.deepEqual(h.interrupted, [b])
+})
+
+test('a single slow streamed response survives five minutes and releases the stream listener', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const h = await setup(t), owner = await h.start()
+  const before = h.events.listenerCount('event')
+  await h.call(owner, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+  const { sessionID } = h.prompts[0]
+  assert.equal(h.events.listenerCount('event'), before + 1)
+  for (const type of ['session.step.first-token', 'session.reasoning.delta', 'session.tool.input.delta', 'session.text.delta']) {
+    t.mock.timers.tick(180_000)
+    h.events.emit('event', { type, data: { sessionID } }); await tick()
+  }
+  assert.deepEqual(h.interrupted, [])
+  h.sessions.get(sessionID).release(); await tick()
+  assert.equal((await h.call(owner, 'swarm_wait', {})).members[0].state, 'done')
+  assert.equal(h.events.listenerCount('event'), before)
 })
 
 test('idle integrates unread results once; user feedback continues the same worker session', async t => {

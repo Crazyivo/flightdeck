@@ -70,6 +70,21 @@ export default {
     const notify = sessionID => { void rpc.events.emit('changed', { sessionID }).catch(() => {}) }
     const interrupt = sessionID => ctx.session.interrupt({ sessionID, resume: false })
     const archive = sessionID => ctx.session.update({ sessionID, archived: true }).catch(() => {})
+    // Subscribe to high-frequency events only while workers exist. Some hosts
+    // only expose step boundaries; tool hooks remain independent of this feed.
+    let stream
+    function watchProgress() {
+      if (stream) return
+      stream = new AbortController()
+      const { signal } = stream
+      const types = ['session.text.delta', 'session.reasoning.delta', 'session.tool.input.delta']
+      void (async () => {
+        for await (const { data } of ctx.event.subscribe({ types, signal })) {
+          if (signal.aborted) return
+          workers.get(data.sessionID)?.p.progress?.()
+        }
+      })().catch(() => {}).finally(() => { if (stream?.signal === signal) stream = undefined })
+    }
     const host = { directory, notify, execute: async (room, p, inputs, signal) => {
       if (!p.sessionID) {
         const owner = await ctx.session.get({ sessionID: room.sessionID })
@@ -90,6 +105,7 @@ export default {
       }
       const sessionID = p.sessionID
       workers.set(sessionID, { room, p })
+      watchProgress()
       let stopping
       const stop = () => { stopping = interrupt(sessionID).catch(() => {}) }
       signal.addEventListener('abort', stop, { once: true })
@@ -109,6 +125,7 @@ export default {
         signal.removeEventListener('abort', stop)
         if (stopping) await stopping
         workers.delete(sessionID)
+        if (!workers.size) { stream?.abort(); stream = undefined }
         if (signal.aborted) await archive(sessionID)
       }
     } }
@@ -213,13 +230,16 @@ export default {
         throw Error('Файл не принадлежит этому исполнителю.')
       }
       const activity = { read: 'Читает файл', glob: 'Ищет файлы', grep: 'Ищет в проекте', read_board: 'Читает доску', post_message: 'Пишет команде' }
+      w.p.progress?.()
       w.p.activity = activity[tool] ?? 'Вносит изменения'
       w.room.changed()
     })
-    await ctx.tool.hook('execute.after', ({ sessionID, tool, status }) => {
+    await ctx.tool.hook('execute.after', ({ sessionID, tool, status, result }) => {
       const w = workers.get(sessionID)
       if (!w || w.p.state !== 'working') return
-      if (tool === 'read' && status === 'completed') w.p.inspected = true
+      w.p.progress?.()
+      if (tool === 'read' && status === 'completed' && !result?.isError && !result?.error &&
+          !result?.metadata?.directory && result?.metadata?.type !== 'directory') w.p.inspected = true
       if (!w.p.activity) return
       w.p.activity = ''
       w.room.changed()
@@ -244,10 +264,16 @@ export default {
       await ctx.session.synthetic({ sessionID, description: page.busy ? 'Swarm · сообщение координатору' : 'Swarm · результаты команды',
         text: `Check unread board posts and integrate results. Handle handoff requests yourself without resending. If more=true read the next page using read_board(after=cursor). If busy=true wait for the team before concluding. ${JSON.stringify(page)}` })
     })
-    const types = ['session.execution.succeeded', 'session.execution.interrupted', 'session.execution.failed', 'session.deleted', 'session.archived', 'session.moved']
+    const types = ['session.execution.succeeded', 'session.execution.interrupted', 'session.execution.failed', 'session.deleted', 'session.archived', 'session.moved',
+      'session.step.first-token', 'session.step.streamed', 'session.step.ended']
     void (async () => {
       for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
-        const id = event.data.sessionID, room = rooms.get(id)
+        const id = event.data.sessionID
+        if (event.type.startsWith('session.step.')) {
+          workers.get(id)?.p.progress?.()
+          continue
+        }
+        const room = rooms.get(id)
         if (!room) continue
         const closed = !event.type.startsWith('session.execution.')
         if (closed) rooms.delete(id)
@@ -260,6 +286,7 @@ export default {
     })
     return () => {
       controller.abort()
+      stream?.abort()
       for (const room of rooms.values()) room.stop()
       rooms.clear(); workers.clear()
     }
