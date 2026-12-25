@@ -11,7 +11,9 @@
     "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/context.js && node --check accelerator/insights.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/server.js && npm run typecheck"
   },
   "devDependencies": {
+    "@opencode/ai": "2.6.7",
     "@opencode/plugin": "2.6.7",
+    "@opencode/schema": "2.6.7",
     "typescript": "5.9.3"
   }
 }

@@ -29,7 +29,7 @@ export class Load {
 export const playing = text => /(?:у меня (?:сейчас )?катка|я (?:сейчас )?(?:в катке|играю в доту)|во время (?:игры|катки|матча)|while (?:i(?:'m| am) )?(?:playing|gaming))/iu.test(text)
 
 // Keep only numeric receipts. A cumulative update can arrive before or after
-// the corresponding step. Swarm creates fresh worker sessions for each turn.
+// the corresponding step. Swarm reuses a worker session for follow-ups.
 function total(tokens) {
   if (!tokens) return
   const fields = [tokens.input, tokens.output, tokens.reasoning, tokens.cache?.read, tokens.cache?.write]

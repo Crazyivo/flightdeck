@@ -22,14 +22,16 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run build
-      - name: Build ZIP and test in an isolated profile
+      - name: Build ZIP and test install, update and rollback in an isolated profile
         shell: powershell
         run: |
           .\scripts\release.ps1
-          .\scripts\test-install.ps1
+          $previous = Join-Path $env:RUNNER_TEMP 'flightdeck-0.3.1-windows.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/Crazyivo/flightdeck/releases/download/v0.3.1/flightdeck-0.3.1-windows.zip' -OutFile $previous
+          .\scripts\test-install.ps1 -PreviousZip $previous
       - name: Keep verified Windows package and checksum
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: flightdeck-windows
           path: |

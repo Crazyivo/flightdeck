@@ -29,7 +29,7 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
   function tab(id: string, title: string) {
     const selected = a.page === id, press = view.Handler(() => a.show(id))
     return ui.frame({ key: "tab-" + id, h: 28, w: 72, center: true, radius: 7, fill: selected ? c.fg : c.muted,
-      hover: selected ? c.fg : c.hover, role: "tab", label: title, cursor: "pointer", focusable: true, onPress: press, keys: ["Enter"], onKey: press }, [
+      hover: selected ? c.fg : c.hover, role: "tab", label: selected ? `${title}, выбрано` : title, cursor: "pointer", focusable: true, onPress: press, keys: ["Enter", "Space"], onKey: press }, [
       ui.text(title, { size: 12, weight: "semibold", color: selected ? c.bg : c.text }),
     ])
   }
@@ -40,7 +40,7 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
     return ui.col({ key: `post-${i}`, w: "full", gap: 7, py: 6 }, [
       ui.row({ align: "center", gap: 8, w: "full" }, [
         idx >= 0 && bot(idx, c.text, 18),
-        ui.text(name(post.from), { color: c.fg, size: 12, weight: "semibold", truncate: true }),
+        ui.text(name(post.from), { color: c.fg, size: 12, weight: "semibold", minW: 0, truncate: true }),
         ui.text(target, { size: 12, color: c.dim, grow: 1, minW: 0, truncate: true }),
       ]), ui.text(post.text, { w: "full", color: c.text, size: 13, lineHeight: 19, wrap: true, selectable: true }),
     ])

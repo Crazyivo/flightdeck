@@ -58,7 +58,7 @@ async function setup(t, policy = async () => { throw Error('Accelerator unavaila
   })
   t.after(dispose)
   const context = sessionID => {
-    const e = { sessionID, agent: 'build', model, system: [], tools: { ...tools, subagent: {}, read: {}, shell: {}, write: {} } }
+    const e = { sessionID, agent: 'build', model, system: [], tools: { ...tools, subagent: {}, read: {}, glob: {}, grep: {}, shell: {}, write: {} } }
     hooks.context(e)
     return e
   }
@@ -119,13 +119,20 @@ test('Accelerator policy is applied once; the independent reviewer cannot edit o
   assert.equal((await ask()).parallel, 6); await tick()
   const sessionID = h.prompts[0].sessionID, s = h.sessions.get(sessionID)
   assert.equal((await h.rpc.state({ sessionID: owner })).reviewerID, sessionID)
-  assert(!h.context(sessionID).tools.write); assert(s.permissions.some(p => p.action === 'edit' && p.effect === 'deny'))
+  assert.deepEqual(Object.keys(h.context(sessionID).tools).sort(), ['glob', 'grep', 'read'])
+  assert.match(h.context(sessionID).system[0].text, /independent reviewer/)
+  assert.doesNotMatch(h.prompts[0].text, /Team:|Peer results/)
+  await assert.rejects(h.call(sessionID, 'read_board', {}), /выключен/)
+  await assert.rejects(h.call(sessionID, 'post_message', { to: 'core', text: 'Approval?' }), /выключен/)
+  assert.throws(() => h.hooks['execute.before']({ sessionID, tool: 'read_board', input: {} }), /недоступен/)
+  assert(s.permissions.some(p => p.action === 'edit' && p.effect === 'deny'))
   assert.throws(() => h.hooks['execute.before']({ sessionID, tool: 'write', input: { path: 'list.ts' } }))
   h.hooks['execute.before']({ sessionID, tool: 'read', input: { path: 'list.ts' } })
   h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed' })
   s.answer = 'REVIEW_OK\nVerified list.ts'; s.release()
   assert.equal((await h.call(owner, 'swarm_wait', {})).review, 'approved')
   await ask(); await tick()
+  assert.match(h.prompts[1].text, /Review again/)
   h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed', result: { metadata: { type: 'directory' } } })
   h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed', result: { isError: true } })
   s.release()
@@ -143,7 +150,7 @@ test('workers inherit model and permissions, can only edit owned files, and stop
   assert.equal(s.metadata.swarmOwner, owner)
   assert.deepEqual(s.model, model)
   assert.deepEqual(s.permissions[0], restriction)
-  assert.deepEqual(Object.keys(h.context(sessionID).tools).sort(), ['post_message', 'read', 'read_board', 'write'])
+  assert.deepEqual(Object.keys(h.context(sessionID).tools).sort(), ['glob', 'grep', 'post_message', 'read', 'read_board', 'write'])
   await assert.rejects(h.rpc.change({ sessionID, op: 'enable' }))
   await assert.rejects(h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }))
   const before = (tool, path) => h.hooks['execute.before']({ sessionID, tool, input: { path } })

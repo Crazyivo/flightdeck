@@ -24,7 +24,7 @@ test('the temporary project is removed even if measurement fails', async () => {
   await assert.rejects(stat(directory), { code: 'ENOENT' })
 })
 
-test('all modes time the same queries and both index states preserve relevance', async () => {
+test('all modes time the same queries and both index states preserve relevance', async t => {
   const report = await benchmark(2)
   const { linear, cold, warm } = report.results
   for (const mode of [linear, cold, warm]) {
@@ -48,4 +48,5 @@ test('all modes time the same queries and both index states preserve relevance',
   assert.match(format(report), /Время ИИ не измеряется/)
   assert.match(format(report), /p50\/p95/)
   assert.match(format(report), /1500 путей/)
+  t.diagnostic(format(report))
 })

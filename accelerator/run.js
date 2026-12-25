@@ -97,7 +97,7 @@ export class Task {
   peakChecks = 0
   pressure = ''
   reviewFiles = new Set()
-  inspectedBy = new Set()
+  inspectedBy = new Map()
   commands = new Map()
   passed = new Set()
   failures = new Map()
@@ -155,6 +155,10 @@ export class Task {
     for (const key of this.mode === 'fast' ? keys.slice(0, 1) : keys) this.required.add(key)
   }
   get needsReview() { return this.changed && this.swarm && this.mode === 'maximum' }
+  reviewedBy(id) {
+    const reads = this.inspectedBy.get(id)
+    return !this.reviewFiles.size || reads?.size === this.reviewFiles.size
+  }
   get parallel() { return this.pressure ? 1 : modes[this.mode].parallel }
   get together() {
     if (this.serial || this.busy || this.parallel < 2 || this.unavailable.size || this.failures.size) return []
@@ -219,7 +223,7 @@ export class Task {
         if (ok && this.swarm && this.mode === 'maximum' && !docs.test(f)) {
           const key = normalize(path.resolve(this.directory, f))
           if (removed) this.reviewFiles.delete(key)
-          else if (this.reviewFiles.size < 100) this.reviewFiles.add(key)
+          else this.reviewFiles.add(key)
         }
         if (removed) {
           if (ok) { this.repairs.delete(f); this.touched.delete(f) }
@@ -232,13 +236,18 @@ export class Task {
       const ignore = !names.length || names.some(({ file }) => /(?:^|\/)\.gitignore$/i.test(file))
       const refresh = ignore || names.some(({ file }) => manifest.test(file))
       const edited = ok && !refresh && names.every(n => !n.removed) ? names.map(n => n.file) : undefined
-      return { refresh, edited, ignore, files: names.map(n => n.file) }
+      return { refresh, edited, ignore, files: names.map(n => n.file), removed: names.filter(n => n.removed).map(n => n.file) }
     }
     if (e.sessionID !== this.sessionID) {
       if (ok && e.tool === 'read' && !e.result?.metadata?.directory && e.result?.metadata?.type !== 'directory' &&
-          this.review && call.reviewRound === this.reviewRound && !call.overlap && call.revision === this.revision &&
-          paths(e.input, this.directory).some(({ file }) => this.reviewFiles.has(normalize(path.resolve(this.directory, file))))) {
-        this.inspectedBy.add(e.sessionID)
+          this.review && call.reviewRound === this.reviewRound && !call.overlap && call.revision === this.revision) {
+        for (const { file } of paths(e.input, this.directory)) {
+          const key = normalize(path.resolve(this.directory, file))
+          if (!this.reviewFiles.has(key)) continue
+          const reads = this.inspectedBy.get(e.sessionID) ?? new Set()
+          reads.add(key)
+          this.inspectedBy.set(e.sessionID, reads)
+        }
       }
       return
     }
@@ -292,7 +301,7 @@ export class Task {
       failed.has(k) || this.checks[k] ? this.command(k) : `${k} (if applicable: ${portable[k].join(' or ')})`)
     const review = !this.needsReview || this.review === 'approved' ? '' : this.review === 'working' ? 'Wait for Swarm review.' :
       this.review ? 'Review did not approve. Read findings, correct and request review again, or report blocked.' :
-        'After edits call swarm(action="review",brief="changed files to read and acceptance criteria"), then swarm_wait. Resolve findings.'
+        'After edits call swarm(action="review",brief="all changed source files to read and acceptance criteria"), then swarm_wait. Resolve findings.'
     const guide = []
     if (missing.length) guide.push(`Pending: ${missing.join(', ')}.`)
     if (this.together.length) guide.push(`If independent and permitted, issue these as parallel foreground shell calls in one step: ${this.together.join(', ')}. Run other checks separately.`)

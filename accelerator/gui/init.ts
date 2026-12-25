@@ -72,17 +72,18 @@ export default plugin.defineWindow(ctx => {
   editor.Changed.Connect(text => { dirty = text !== (state?.note ?? ""); confirming = false; changed.Fire() })
   ctx.AddSlot({ id: "mode", at: "composer.toolbar", order: 2, render(view) {
     if (Sessions.Routed()?.parentId) return null
-    const press = view.Handler(open)
+    const press = view.Handler(open), narrow = Layout.Narrow()
     // The host replaces the root slot key. Keep the popover anchor inside it.
-    return ui.row({ align: "center" }, [ui.frame({ key: "acc-open", role: "button", label: "Accelerator", help: "Режим, проверки и память проекта", radius: 6,
+    return view.Memo("launcher", `${narrow}:${view.dark}`, () => ui.row({ align: "center" }, [ui.frame({ key: "acc-open", role: "button", label: "Accelerator", help: "Режим, проверки и память проекта", radius: 6,
       hover: "surface-hover", press: "surface-press", direction: "row", h: 26, px: 5, gap: 5, align: "center", focusable: true,
       keys: ["Space", "Enter"], onKey: press, onPress: press }, [gauge(17),
-      !Layout.Narrow() && ui.text("Accelerator", { size: 12, color: "text-base", weight: "medium" }),
-    ])])
+      !narrow && ui.text("Accelerator", { size: 12, color: "text-base", weight: "medium" }),
+    ])]))
   } })
   ctx.AddPopover({ id: "details", title: "Accelerator", width: 378, render(view) {
-    changed.Version()
-    return panel(view, Layout.Narrow() ? 310 : 378, state, {
+    const width = Layout.Narrow() ? 310 : 378
+    const version = `${changed.Version()}:${editor.Version()}:${width}:${view.dark}`
+    return view.Memo("details", version, () => panel(view, width, state, {
       editor, saving, error, memory, confirming,
       page: on => { memory = on; confirming = false; changed.Fire() },
       select: mode => sync("configure", { mode }),
@@ -94,7 +95,7 @@ export default plugin.defineWindow(ctx => {
         confirming = !confirming; changed.Fire()
       },
       refresh: () => sync("refresh"),
-    })
+    }))
   } })
   ctx.AddCommand({ id: "status", title: "Accelerator: режим, проверки и память", run: open })
   Sessions.RoutedChanged.Connect(() => task.defer(route))

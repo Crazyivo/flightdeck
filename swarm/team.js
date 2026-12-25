@@ -156,6 +156,7 @@ export class Team {
     const group = target.startsWith('role:') ? target.slice(5) : ''
     const unavailable = this.people.find(p => p.name === target && p.state === 'error' && p.name !== from)
     const peers = this.people.filter(p => !failed(p) && p.name !== from &&
+      (p !== this.reviewer || from === 'user' || from === 'core' && target === p.name) &&
       (target === 'all' || p.name === target || (group && p.role.toLowerCase() === group)))
     const core = from !== 'core' && ['all', 'core', 'coordinator'].includes(target)
     if (!peers.length && !core && !unavailable) throw Error('Нет доступных получателей: ' + target)

@@ -14,7 +14,9 @@
     "build": "node --check server.js && node --check project.js && node --check discovery.js && node --check context.js && node --check insights.js && node --check run.js && npm run typecheck"
   },
   "devDependencies": {
+    "@opencode/ai": "2.6.7",
     "@opencode/plugin": "2.6.7",
+    "@opencode/schema": "2.6.7",
     "typescript": "5.9.3"
   }
 }

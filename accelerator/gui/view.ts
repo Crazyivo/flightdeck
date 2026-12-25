@@ -37,7 +37,7 @@ const detail = (s: string) => ui.text(s, { w: "full", color: muted, size: 12, li
 const rule = () => ui.box({ w: "full", h: 1, fill: "border-weak" })
 const time = (ms: number) => ms < 1000 ? `${Math.round(ms)} мс` : ms < 60000 ? `${String(Math.round(ms / 100) / 10).replace(".", ",")} с` : `${Math.floor(ms / 60000)} мин ${Math.floor(ms / 1000) % 60} с`
 const number = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ")
-const reasons = { quiet: "Тихий режим", game: "Идёт игра", memory: "Мало памяти", cpu: "Процессор загружен" }
+const reasons = { quiet: "Тихий режим", game: "Нагрузка снижена на время игры", memory: "Мало памяти", cpu: "Процессор загружен" }
 
 function toggle(key: "quiet" | "optimize", name: string, state: State, a: Actions) {
   if (typeof state[key] !== "boolean") return
@@ -48,7 +48,7 @@ function toggle(key: "quiet" | "optimize", name: string, state: State, a: Action
 function comparison(rows: Summary[]) {
   return ui.col({ w: "full", gap: 8 }, [
     title("Сравнение режимов"),
-    detail("До 30 задач с запуска сервера. Время и токены — медианы. Доля успешных проверок учитывает только задачи, требующие проверки."),
+    detail("Медианы за последние 30 задач с запуска сервера. В долю проверенных входят только задачи с проверками."),
     ...rows.map(r => ui.col({ w: "full", gap: 3 }, [
       ui.row(row, [title(`${modes[r.mode]} · задач: ${r.count}`), ui.text(time(r.elapsed), { color: ink, size: 13, tabular: true, weight: "medium" })]),
       detail([r.eligible ? `Проверено: ${r.checked} из ${r.eligible}` : "Без проверок", `Сбоев: ${r.fixes}`,
@@ -147,12 +147,12 @@ function paths(files: string[]) {
 export function panel(view: View, width: number, state: State | undefined, a: Actions) {
   const run = state?.run, text = a.editor.Text(), invalid = text.length > 480
   return ui.col({ w: width, maxH: 530, scrollY: true, gap: 12, pad: 15, radius: 14, fill: "bg-base", border: "border-weak", borderWidth: 1, shadow: "floating" }, [
-    ui.row(row, [gauge(21), ui.text("Accelerator", { size: 16, color: ink, role: "heading", weight: "semibold", grow: 1, minW: 0, truncate: true }),
+    ui.frame({ ...row, direction: "row", stickyTop: 0, fill: "bg-base", py: 3 }, [gauge(21), ui.text("Accelerator", { size: 16, color: ink, role: "heading", weight: "semibold", grow: 1, minW: 0, truncate: true }),
       ui.button({ key: "acc-memory", text: a.memory ? "К задаче" : "Память", variant: "ghost", size: "small", onPress: () => a.page(!a.memory) }),
       ui.button({ key: "acc-reload", label: "Обновить индекс", help: "Обновить индекс", icon: "refresh", variant: "ghost", size: "small", disabled: a.saving, onPress: a.refresh }),
     ]),
     a.error && ui.text("Сервер не ответил. Данные могли устареть. Обнови индекс.", { role: "alert", w: "full", wrap: true, color: ink, size: 12 }),
-    !state && !a.error && detail("Читаю структуру проекта…"),
+    !state && !a.error && detail("Загрузка настроек…"),
     state?.storageError && detail("Не удалось сохранить память. Проверь доступ к хранилищу OpenCode."),
     state && !state.monitoring && detail("События сервера недоступны. Время задачи может быть неточным."),
     state && (a.memory ? ui.col({ w: "full", gap: 10 }, [
@@ -160,7 +160,7 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
       detail("Заметка доступна модели и исполнителям. Не добавляй пароли и ключи."),
       ui.field({ key: "acc-note", w: "full", h: 84, editor: a.editor, label: "Заметка о проекте", multiline: true, invalid, readOnly: a.saving,
         placeholder: "Например, где лежат компоненты…", onSubmit: a.save }),
-      ui.row(row, [ui.text(`${text.length} / 480`, { size: 12, grow: 1, color: muted, tabular: true }),
+      ui.row(row, [ui.text(invalid ? `Сократи на ${text.length - 480} симв.` : `${text.length} / 480`, { role: invalid ? "alert" : "status", size: 12, grow: 1, color: invalid ? ink : muted, tabular: true }),
         ui.button({ key: "acc-save", text: "Сохранить", disabled: invalid || a.saving || text === state.note, onPress: a.save })]),
       typeof state.suggestions === "boolean" && ui.col({ w: "full", gap: 4 }, [
         ui.row(row, [title("Подсказывать пути к файлам"),
@@ -170,8 +170,8 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
         detail("Для модели и исполнителей со следующей задачи."),
       ]),
       toggle("optimize", "Индекс кода и сжатие повторов", state, a),
-      state.optimize !== undefined && detail(state.suggestions ? `Только по открытым файлам. Символов в чате: ${state.symbolCount ?? 0}.` : "Для индекса кода включи подсказки путей."),
-      !!state.pairs?.length && title("Менялись вместе до проверки"),
+      state.optimize !== undefined && detail(!state.suggestions ? "Для индекса кода включи подсказки путей." : state.optimize ? `Объявлений в открытых файлах чата: ${state.symbolCount ?? 0}.` : "Индекс кода и сжатие отключены."),
+      !!state.pairs?.length && title("Совместные изменения"),
       !!state.pairs?.length && paths(state.pairs.map(pair => pair.join("  ·  "))),
       rule(), title("Файлы после исправлений"), state.repairs.length ? paths(state.repairs) : detail("Здесь появятся пути после успешной перепроверки."),
       !!state.runners.length && detail(`Сохранённые команды: ${state.runners.join(", ")}`),
@@ -198,7 +198,7 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
       detail(help[state.mode]), state.partial && state.indexing && detail("Часть файлов недоступна или достигнут лимит индекса."),
       toggle("quiet", "Тихий режим", state, a),
       state.quiet !== undefined && detail(state.quiet || run?.active && run.pressure
-        ? `${state.quiet ? reasons.quiet : run?.pressure ? reasons[run.pressure] : ""}. Swarm запускает по одному исполнителю. Модель получает просьбу проверять по очереди.`
+        ? `${!state.quiet && run?.pressure ? reasons[run.pressure] + ". " : ""}Swarm выдаёт по одному заданию. Модель получает просьбу запускать проверки по очереди.`
         : "При высокой нагрузке Accelerator сам уменьшит число одновременных задач."),
       run && rule(), run && timing(run, width), run && discovery(run),
       !!state.history?.length && rule(), !!state.history?.length && comparison(state.history),

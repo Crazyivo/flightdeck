@@ -16,27 +16,30 @@ const tests = /(?:^|\/)(?:tests?\/|[^/]*\.(?:spec|test)\.)/i
 const listings = new WeakMap()
 export function listed(files, file) {
   if (!file) return
-  if (files.includes(file)) return file
-  if (process.platform !== 'win32') return
   let names = listings.get(files)
   if (!names) {
-    names = new Map()
-    for (const name of files) {
-      const key = name.toLowerCase()
-      names.set(key, names.has(key) ? undefined : name)
+    const exact = new Set(files), folded = new Map()
+    if (process.platform === 'win32') {
+      for (const name of exact) {
+        const key = name.toLowerCase()
+        folded.set(key, folded.has(key) ? undefined : name)
+      }
     }
+    names = { exact, folded }
     listings.set(files, names)
   }
-  return names.get(file.toLowerCase())
+  if (names.exact.has(file)) return file
+  if (process.platform === 'win32') return names.folded.get(file.toLowerCase())
 }
 
 function resolveImport(source, specifier, files) {
   const base = path.posix.join(path.posix.dirname(source), specifier)
-  if (files.includes(base)) return base
+  const exact = listed(files, base)
+  if (exact) return exact
   const stem = base.replace(/\.js$/, '')
   for (const ext of extensions) {
-    if (files.includes(stem + ext)) return stem + ext
-    if (files.includes(`${stem}/index${ext}`)) return `${stem}/index${ext}`
+    const file = listed(files, stem + ext) ?? listed(files, `${stem}/index${ext}`)
+    if (file) return file
   }
 }
 
@@ -44,6 +47,7 @@ function resolveImport(source, specifier, files) {
 // copies, import expressions or prompts survive in the per-chat index.
 export function outline(file, body, files, offset = 1) {
   const symbols = [], imports = new Set()
+  let probes = 0
   for (const [i, line] of body.slice(0, 64000).split(/\r?\n/, 1200).entries()) {
     if (line.length > 600) continue
     const numbered = /^\s*(\d{1,7}): (.*)$/.exec(line), code = numbered?.[2] ?? line
@@ -52,9 +56,10 @@ export function outline(file, body, files, offset = 1) {
       const symbol = name[1] ?? name[2]
       if (symbol.length >= 3 && symbol.length <= 64) symbols.push({ symbol, line: numbered ? Number(numbered[1]) : offset + i })
     }
-    if (imports.size >= 8) continue
+    if (imports.size >= 8 || probes >= 24) continue
     const specifier = dependency.exec(code)?.[1]
     if (!specifier || specifier.length > 160) continue
+    probes++
     const target = resolveImport(file, specifier, files)
     if (target && target !== file) imports.add(target)
   }
@@ -96,18 +101,33 @@ export class SourceIndex {
     // Index only bytes actually returned by the native read. A hit saves the
     // parser and import resolution; permission checks and file reads stay native.
     const start = Number.isSafeInteger(offset) && offset > 0 ? offset : 1
-    const range = `${start}:${limit ?? ''}:${createHash('sha256').update(body.slice(0, 64000)).digest('hex')}`
+    const range = `${start}:${limit ?? ''}`
+    const digest = createHash('sha256').update(body.slice(0, 64000)).digest('hex')
     const previous = this.entries.get(file)
     const same = previous?.version === version && previous.files.deref() === files
-    if (same && previous.range === range) return true
-    const entry = outline(file, body, files, start)
-    if (same) {
-      const lines = new Set(entry.symbols.map(s => s.line))
-      entry.symbols = entry.symbols.concat(previous.symbols.filter(s => !lines.has(s.line))).slice(0, 64)
-      entry.imports = [...new Set(entry.imports.concat(previous.imports))].slice(0, 8)
+    const cached = same && previous.ranges.get(range)
+    if (cached === digest) {
+      this.entries.delete(file); this.entries.set(file, previous)
+      return true
     }
+    // A different result for a known range supersedes the old outline even
+    // if the filesystem clock did not advance. Keep no copies of source text.
+    const ranges = same && !cached ? previous.ranges : new Map()
+    const entry = outline(file, body, files, start)
+    if (ranges.size) {
+      const lines = new Map(entry.symbols.map(s => [s.line, s.symbol]))
+      const symbols = entry.symbols.concat(previous.symbols.filter(s => !lines.has(s.line)))
+      const imports = [...new Set(entry.imports.concat(previous.imports))]
+      // Don't report a hit for an older range if any of its entries fell out.
+      const replaced = previous.symbols.some(s => lines.has(s.line) && lines.get(s.line) !== s.symbol)
+      if (symbols.length > 64 || imports.length > 8 || replaced) ranges.clear()
+      entry.symbols = symbols.slice(0, 64)
+      entry.imports = imports.slice(0, 8)
+    }
+    ranges.set(range, digest)
+    if (ranges.size > 8) ranges.delete(ranges.keys().next().value)
     this.entries.delete(file)
-    this.entries.set(file, { ...entry, version, range, files: new WeakRef(files) })
+    this.entries.set(file, { ...entry, version, ranges, files: new WeakRef(files) })
     if (this.entries.size > 48) this.entries.delete(this.entries.keys().next().value)
     return false
   }
@@ -197,9 +217,12 @@ export function compact(messages, receipts) {
       if (!body || (budget -= body.length) < 0) continue
       if (read) { present.delete(receipt.file); present.add(receipt.file) }
       if (body.length < 400) continue
-      const key = read ? receipt.key : receipt.search, prior = seen.get(key)
-      if (!prior || prior.body !== body || !isDeepStrictEqual(prior.input, call.input)) {
-        seen.set(key, { body, id: p.id, input: call.input }); continue
+      const key = read ? receipt.key : receipt.search
+      const group = seen.get(key) ?? []
+      const prior = group.find(entry => entry.body === body && isDeepStrictEqual(entry.input, call.input))
+      if (!prior) {
+        if (group.length < 16) group.push({ body, id: p.id, input: call.input })
+        seen.set(key, group); continue
       }
       if (p.id === prior.id || !/^[\w.-]{1,128}$/.test(prior.id)) continue
       const note = read ? `Identical read, same file and range as ${prior.id} above.` : `Identical ${p.name} input and result as ${prior.id} above.`

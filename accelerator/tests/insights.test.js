@@ -83,6 +83,16 @@ test('search compression requires a matching input and an actual receipt and nev
   for (const i of [1, 5, 7, 11, 13, 15]) assert.equal(messages[i].content[0].result.value, body)
 })
 
+test('search compression keeps distinct results for the same input and collapses only the matching later result', () => {
+  const receipts = new Map([['a', { search: 'grep' }], ['b', { search: 'grep' }], ['c', { search: 'grep' }]])
+  const call = (id, value) => [{ role: 'assistant', content: [{ type: 'tool-call', name: 'grep', input: { pattern: 'x' }, id }] },
+    { role: 'tool', content: [{ type: 'tool-result', name: 'grep', id, result: { type: 'text', value } }] }]
+  const messages = [...call('a', 'first '.repeat(100)), ...call('b', 'second '.repeat(100)), ...call('c', 'first '.repeat(100))]
+  assert.equal(compact(messages, receipts).repeats, 1)
+  assert.equal(messages[3].content[0].result.value, 'second '.repeat(100))
+  assert.match(messages[5].content[0].result.value, /Identical grep input and result as a above/)
+})
+
 test('only exact visible read duplicates within a turn collapse; history, calls, errors, native parts and other ranges survive', () => {
   const body = 'line of code\n'.repeat(100), receipts = new Map()
   const user = { role: 'user', content: [{ type: 'text', text: 'rules' }] }

@@ -144,9 +144,14 @@ export class Project {
     this.rootOnly = rootOnly
     this.expires = 0
   }
-  invalidate(edited, discard = false) {
+  invalidate(edited, discard = false, removed = []) {
     // Ignore rules changed: even passive consumers must stop seeing old paths.
     if (discard) this.snapshot = undefined
+    if (removed.length && this.snapshot) {
+      const gone = new Set(removed)
+      const files = this.snapshot.files.filter(file => !gone.has(file))
+      if (files.length !== this.snapshot.files.length) this.snapshot = { ...this.snapshot, files }
+    }
     // An in-place change to a known source cannot change the path index.
     // Never extend its TTL, or skip a refresh during an in-flight scan.
     if (!discard && !this.pending && this.expires > Date.now() && edited?.length &&

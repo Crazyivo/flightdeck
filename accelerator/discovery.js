@@ -16,10 +16,15 @@ export class Discovery {
     this.started = started
   }
 
-  key(file) {
+  relative(file) {
     if (typeof file !== 'string' || !file || file.length > 4096) return
     const relative = path.relative(this.directory, path.resolve(this.directory, file)).split(path.sep).join('/')
-    if (visible(relative)) return process.platform === 'win32' ? relative.toLowerCase() : relative
+    if (visible(relative)) return relative
+  }
+
+  key(file) {
+    const relative = this.relative(file)
+    return process.platform === 'win32' ? relative?.toLowerCase() : relative
   }
 
   has(file) { return this.#opened.has(this.key(file)) }

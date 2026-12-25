@@ -59,6 +59,22 @@ test('Maximum reserves one read-only reviewer, requires a fresh inspection, and 
   assert.throws(() => room.review('again'), /недоступно/)
 })
 
+test('the final reviewer is isolated from worker messages, role requests and coordinator broadcasts', async () => {
+  const room = team()
+  room.add([task('author')]); await room.wait(signal, 0, true)
+  room.review('Check output'); await room.wait(signal, 0, true)
+  const reviewer = room.reviewer
+  for (const target of [reviewer.name, 'role:' + reviewer.role]) {
+    assert.throws(() => room.post('author', target, 'peer message'), /Нет доступных/)
+  }
+  assert.deepEqual(room.post('author', 'all', 'notice').sent, ['core'])
+  assert.deepEqual(room.post('core', 'all', 'follow up').sent, ['author'])
+  await room.wait(signal, 0, true)
+  assert.equal(reviewer.turns, 1)
+  room.post('user', reviewer.name, 'Review this case too'); await room.wait(signal, 0, true)
+  assert.equal(reviewer.turns, 2)
+})
+
 test('reject a bad batch atomically; allow dynamic expansion up to nine', async () => {
   const room = team()
   for (const batch of [[task('a'), task('A')], [task('all')], [task('bad', ['missing'])],

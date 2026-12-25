@@ -37,7 +37,7 @@ async function setup(t, options = {}) {
     event: { async *subscribe({ signal }) { for await (const [e] of on(events, 'event', { signal })) yield e } },
   })
   t.after(dispose)
-  return { dir, store, sessions, calls, changed, api, hooks,
+  return { dir, store, sessions, calls, changed, api, hooks, events,
     state: (sessionID = 'root') => api.state({ sessionID }),
     configure: fields => api.configure({ sessionID: 'root', ...fields }),
     async context(sessionID = 'root', text = 'Исправь корзину', extra = []) {
@@ -212,6 +212,17 @@ test('refreshing one chat drops newly hidden suggestions in other chats, keeping
   assert.doesNotMatch(await prompt('w'), /tax\.ts/)
 })
 
+test('deleting a file drops it immediately in other chats and their workers, even before a rescan', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w' }] } })
+  h.sessions.other = { ...h.sessions.root }
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  for (const id of ['root', 'other', 'w']) assert.match(await h.context(id), /cart\.js/)
+  await rm(path.join(h.dir, 'cart.js'))
+  await h.tool('patch', { patchText: '*** Delete File: cart.js' }, 0, 'other')
+  assert.deepEqual((await h.state()).run.hints, [])
+  for (const id of ['root', 'w']) assert.doesNotMatch(await h.context(id), /cart\.js/)
+})
+
 test('Build avoids repeating an exact user command, but still reports real failures', async t => {
   const h = await setup(t), prompt = () => h.context('root', 'Исправь cart.js и запусти `npm test`.')
   assert.equal(await prompt(), '')
@@ -253,6 +264,35 @@ test('an in-flight review cannot certify a later edit even if the old reviewer a
   slow.resolve({ ...room, review: 'approved' })
   await assert.rejects(pass, /одобрения/)
   assert.equal((await h.state()).run.review, 'pending'); assert(!(await h.state()).run.complete)
+})
+
+test('Maximum requires every edited source to be inspected by the same reviewer in one round', async t => {
+  const room = { enabled: true, people: [{ sessionID: 'r' }, { sessionID: 'w' }], reviewerID: 'r' }
+  const h = await setup(t, { room })
+  h.sessions.root.agent = 'autopilot'
+  await h.configure({ mode: 'maximum' }); await h.context()
+  for (const id of ['r', 'w']) {
+    h.sessions[id] = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+    await h.context(id)
+  }
+  await h.tool('patch', { patchText: '*** Update File: cart.js\n*** Update File: tax.ts\n*** Move to: total.ts\n*** Update File: README.md' })
+  await h.tool('shell', { command: 'npm test' })
+  const pass = () => h.tool('autopilot', { action: 'pass' })
+  for (const paths of [['cart.js', 'cart.js'], ['total.ts'], ['cart.js', 'total.ts']]) {
+    room.review = 'working'; await h.tool('swarm', { action: 'review' })
+    for (const path of paths) await h.tool('read', { path }, 0, 'r')
+    await h.tool('read', { path: 'total.ts' }, 0, 'w')
+    room.review = 'approved'; await h.tool('swarm_wait')
+    if (new Set(paths).size < 2) await assert.rejects(pass(), /одобрение/)
+    else await pass()
+  }
+  assert((await h.state()).run.complete)
+  // A direct follow-up starts another turn of this worker, even if it did
+  // not go through the coordinator's review tool.
+  h.sessions.r.time = { busy: 201 }
+  await h.context('r'); await h.tool('read', { path: 'total.ts' }, 0, 'r')
+  await assert.rejects(pass(), /одобрение/)
+  await h.context('r'); await h.tool('read', { path: 'cart.js' }, 0, 'r'); await pass()
 })
 
 test('passive state avoids scanning; explicit refresh rechecks access, hints and command results', async t => {
@@ -399,6 +439,20 @@ test('successful read receipts allow exact duplicates only until an edit, permis
   assert.equal((await h.state()).symbolCount, 0)
 })
 
+test('interleaved read ranges reuse parsed declarations and mismatched bodies retire stale entries', async t => {
+  const h = await setup(t)
+  await h.context()
+  const read = (offset, name) => h.tool('read', { path: 'cart.js', offset, limit: 1 }, 0, 'root', `${offset}: export class ${name} {}`)
+  await read(1, 'Cart'); await read(3, 'Item'); await read(1, 'Cart')
+  assert.equal((await h.state()).run.cacheHits, 1); assert.equal((await h.state()).symbolCount, 2)
+  await read(3, 'Order')
+  assert.equal((await h.state()).symbolCount, 1)
+  h.sessions.root.time.busy++
+  assert.doesNotMatch(await h.context('root', 'Find Item'), /definitions/)
+  h.sessions.root.time.busy++
+  assert.match(await h.context('root', 'Find Order'), /"symbol":"Order","line":3/)
+})
+
 test('prepare only indexed neighbours after visible reads; respect narrower follow-ups, pressure and mixed case', async t => {
   const options = {}, h = await setup(t, options)
   for (const name of ['CartView.ts', 'Totals.ts', 'CartView.test.ts']) await writeFile(path.join(h.dir, name), '')
@@ -491,4 +545,47 @@ test('diagnostics and usage stay separate from check evidence and private tool o
   await h.emit('session.execution.succeeded', 300)
   const state = await h.state(); assert.equal(state.run.tokens, 59); assert.equal(state.history[0].checked, 1)
   assert.equal(state.history[0].tokens, 59); assert.equal(state.history[0].fixes, 1)
+})
+
+test('OpenCode 2.6.7 SDK messages and usage events pass through the registered hooks without altering replay', async t => {
+  const { Message, ToolCallPart } = await import('@opencode/ai')
+  const { Step, UsageUpdated, Execution } = await import('@opencode/schema/session-event')
+  const h = await setup(t), sessionID = 'ses_example'
+  const tokens = input => ({ input, output: 2, reasoning: 3, cache: { read: 4, write: 1 } })
+  h.sessions[sessionID] = { ...h.sessions.root, tokens: tokens(100) }
+  const messages = [Message.user('Find ShoppingCart')]
+  const request = async () => {
+    const event = { agent: 'build', sessionID, messages: messages.slice(), system: [] }
+    await h.hooks.context(event)
+    return event.messages
+  }
+  await request()
+  const body = '1: export class ShoppingCart {}\n' + 'x'.repeat(4096)
+  const text = { type: 'text', text: body }, attachment = { type: 'file', uri: 'file:///attachment', mime: 'image/png' }
+  for (const content of [[text], [text], [text, attachment]]) {
+    const input = { path: 'cart.js' }, id = await h.tool('read', input, 0, sessionID, content)
+    messages.push(Message.assistant(ToolCallPart.make({ id, name: 'read', input })),
+      Message.tool({ id, name: 'read', result: content, resultType: 'content' }))
+  }
+  const sent = await request()
+  assert.equal(sent[2].content[0].result.value[0].text, body)
+  assert.match(sent[4].content[0].result.value[0].text, /Identical read/)
+  assert.equal(messages[4].content[0].result.value[0].text, body)
+  assert.deepEqual(sent[6].content[0].result.value, [text, attachment])
+  assert.equal(Message.make(sent[4]).content[0].id, messages[4].content[0].id)
+  let n = 0
+  for (const [schema, fields] of [
+    [UsageUpdated, { cost: 0, tokens: tokens(150) }],
+    [Step.Ended, { assistantMessageID: 'msg_sample', cost: 0, tokens: tokens(40), finish: 'stop' }],
+    [Execution.Succeeded, {}],
+  ]) {
+    const envelope = { id: `evt_test${++n}`, created: 100 + n, type: schema.type, data: { sessionID, ...fields } }
+    if (schema.durable) envelope.durable = { aggregateID: sessionID, seq: n, version: schema.durable.version }
+    h.events.emit('event', schema.make(envelope))
+  }
+  await tick()
+  const { run, history } = await h.state(sessionID)
+  assert.equal(run.cacheHits, 1); assert.equal(run.repeats, 1); assert.equal(run.tokens, 50)
+  assert.equal(history[0].tokens, 50); assert.equal(history[0].eligible, 0)
+  t.diagnostic(`SDK: ${run.compacted} duplicate characters removed from ${body.length}; native history and attachment preserved`)
 })

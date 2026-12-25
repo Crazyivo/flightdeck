@@ -282,7 +282,7 @@ export default {
       if (runs.get(run.sessionID) !== run || run.ended || run.revision !== revision ||
           run.reviewRound !== reviewRound || run.reviewRequest !== request) return false
       run.review = room?.review || 'unavailable'
-      if (run.review === 'approved' && run.reviewFiles.size && !run.inspectedBy.has(room.reviewerID)) run.review = 'changes'
+      if (run.review === 'approved' && !run.reviewedBy(room.reviewerID)) run.review = 'changes'
       return true
     }
     function unlink(run) {
@@ -352,6 +352,18 @@ export default {
         parent.usage.add(sessionID, current.tokens ?? { input: 0 })
         parent.usage.record(sessionID, current.tokens)
         if (link.reviewer) {
+          // Direct follow-ups (including a message from the panel) can start
+          // another reviewer turn without a new swarm(action="review") call.
+          const started = current.time.busy
+          if (link.started !== started) {
+            if (link.started > started) return
+            link.started = started
+            parent.inspectedBy.delete(sessionID)
+            if (parent.review) {
+              parent.reviewRound++
+              parent.review = 'working'
+            }
+          }
           event.system.push({ type: 'text', text: 'Accelerator: independently read the changed files for this review. Prior approvals and board reports cannot replace a fresh inspection.' })
           return
         }
@@ -444,7 +456,7 @@ export default {
             call.tool === event.tool && typeof event.id === 'string') {
           if (event.tool === 'read' && !event.result?.metadata?.directory && event.result?.metadata?.type !== 'directory') {
             const { path, filePath, file_path, offset, limit } = event.input ?? {}
-            const file = listed(files, run.discovery.key(path ?? filePath ?? file_path))
+            const file = listed(files, run.discovery.relative(path ?? filePath ?? file_path))
             if (file) {
               const receipt = { file, key: JSON.stringify([file, offset, limit]) }
               run.receipts.set(event.id, receipt)
@@ -469,18 +481,17 @@ export default {
       if (event.tool === 'shell') run.receipts.clear()
       if (edits.has(event.tool)) {
         const touched = (change?.files ?? []).map(f => listed(files ?? [], f) ?? f)
+        const removed = (change?.removed ?? []).map(f => listed(files ?? [], f) ?? f)
         resetContext(change?.ignore ? undefined : touched)
         const obsolete = pair => !touched.length || change?.ignore || pair.some(file => touched.includes(file))
         if (memory.pairs.some(obsolete)) void persist(old => ({ ...old, pairs: old.pairs.filter(pair => !obsolete(pair)) })).catch(() => {})
-        project.invalidate(change?.edited, change?.ignore)
-        root.invalidate(change?.edited, change?.ignore)
+        project.invalidate(change?.edited, change?.ignore, removed)
+        root.invalidate(change?.edited, change?.ignore, removed)
         // Other chats may still be preparing a response with the old hints.
-        if (change?.ignore) {
-          pruneHints([], run)
-        }
+        if (change?.ignore || removed.length) pruneHints(project.snapshot?.files ?? [], run)
         if (run.indexing && change?.refresh) await refreshIndex(run)
       }
-      if (!link && ['swarm_wait', 'read_board', 'swarm'].includes(event.tool)) await review(run)
+      if (!link && ['swarm_wait', 'read_board', 'swarm', 'post_message'].includes(event.tool)) await review(run)
       // Worker searches and board traffic don't change coordinator counters.
       if (!link || edits.has(event.tool)) notify(run.sessionID)
     })

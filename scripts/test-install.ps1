@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+param([string]$PreviousZip)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $version = (Get-Content -LiteralPath (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).version
@@ -20,11 +21,24 @@ function Expect-Conflict($action) {
     }
     throw "Expected conflict during $action"
 }
+function Assert-Package($folder, $count) {
+    $source = Join-Path $folder 'plugins'
+    $contents = @(Get-ChildItem -LiteralPath $source -File -Recurse -Force)
+    if ($contents.Count -ne $count) { throw 'Unexpected package contents' }
+    foreach ($file in $contents) {
+        $rel = $file.FullName.Substring($source.Length + 1)
+        $installed = Join-Path $root $rel
+        $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+        if ((Get-FileHash -LiteralPath $installed).Hash -ne $hash) { throw "Bad file: $rel" }
+        if ($file.Name -eq 'plugin.toml') {
+            $marker = Join-Path $root (($rel -split '\\')[0] + '\.opencode-plugin-pack')
+            if ([IO.File]::ReadAllText($marker) -ne $hash) { throw "Bad marker: $rel" }
+        }
+    }
+}
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp)
-    $files = @(Get-ChildItem -LiteralPath (Join-Path $pack 'plugins') -File -Recurse -Force)
-    if ($files.Count -ne 37) { throw 'Unexpected package contents' }
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'token-meter'))
     $conflict = Join-Path $root 'token-meter\init.ts'
     [IO.File]::WriteAllText($conflict, 'existing')
@@ -33,16 +47,9 @@ try {
     [IO.Directory]::Move((Join-Path $root 'token-meter'), (Join-Path $root 'unrelated'))
     & $installer Install
     & $installer Install
-    foreach ($plugin in 'accelerator','autopilot','swarm') {
-        $server = Join-Path $root "$plugin\server.js"
-        node --input-type=module -e "import { pathToFileURL } from 'node:url'; const {default: plugin} = await import(pathToFileURL(process.argv[1])); if (plugin.id !== process.argv[2] || typeof plugin.setup !== 'function') throw Error('Invalid plugin')" $server $plugin
-        if ($LASTEXITCODE -ne 0) { throw "Could not load installed plugin: $plugin" }
-    }
-    foreach ($file in $files) {
-        $rel = $file.FullName.Substring((Join-Path $pack 'plugins').Length + 1)
-        $installed = Join-Path $root $rel
-        if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "Bad file: $rel" }
-    }
+    Assert-Package $pack 37
+    node (Join-Path $PSScriptRoot 'installed.mjs') $root
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resolve installed plugins' }
     $changed = Join-Path $root 'token-meter\metrics.ts'
     [IO.File]::AppendAllText($changed, 'edit')
     Expect-Conflict Uninstall
@@ -50,6 +57,31 @@ try {
     [IO.File]::Copy((Join-Path $pack 'plugins\token-meter\metrics.ts'), $changed, $true)
     & $installer Uninstall
     & $installer Uninstall
+    if ($PreviousZip) {
+        $previous = (Resolve-Path -LiteralPath $PreviousZip).Path
+        if ((Get-FileHash -LiteralPath $previous).Hash -ne '44e5915f3cd878c9bf0fdaaa657715ee5d002430c09df4d398ffb9562848792f') { throw 'Unknown 0.3.1 archive' }
+        [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)
+        $old = Join-Path $temp 'flightdeck-0.3.1-windows'
+        $oldInstaller = Join-Path $old 'Plugins.ps1'
+        $config = Join-Path (Split-Path $root) 'opencode.jsonc'
+        [IO.File]::WriteAllText($config, '{"plugins":[]}')
+        $vector = Join-Path $root 'vector'
+        [void][IO.Directory]::CreateDirectory($vector)
+        [IO.File]::WriteAllText((Join-Path $vector 'server.js'), 'existing')
+        & $oldInstaller Install
+        Expect-Conflict Install
+        Assert-Package $old 35
+        & $oldInstaller Uninstall
+        & $installer Install
+        Assert-Package $pack 37
+        & $installer Uninstall
+        & $oldInstaller Install
+        Assert-Package $old 35
+        & $oldInstaller Uninstall
+        if ([IO.File]::ReadAllText($config) -ne '{"plugins":[]}' -or [IO.File]::ReadAllText((Join-Path $vector 'server.js')) -ne 'existing') { throw 'Profile changed' }
+        Remove-Item -LiteralPath $vector -Recurse -Force
+        Write-Host "PASS: 0.3.1 -> $version -> 0.3.1, verified files and markers, config and unrelated plugin preserved"
+    }
     if (@(Get-ChildItem -Force -LiteralPath $root).Count -ne 1 -or [IO.File]::ReadAllText((Join-Path $root 'unrelated\init.ts')) -ne 'existing') { throw 'Bad cleanup' }
     $env:XDG_CONFIG_HOME = $null
     & $installer Install
