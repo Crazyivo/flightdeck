@@ -27,3 +27,13 @@ jobs:
         run: |
           .\scripts\release.ps1
           .\scripts\test-install.ps1
+      - name: Keep verified Windows package and checksum
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: flightdeck-windows
+          path: |
+            dist/flightdeck-*-windows.zip
+            dist/flightdeck-*-windows.zip.sha256
+          if-no-files-found: error
+          retention-days: 5

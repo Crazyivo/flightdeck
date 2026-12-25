@@ -76,6 +76,7 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
           !!member?.after.length && muted("Зависит от: " + member.after.map(name).join(", ")),
           !!member?.files.length && muted("Файлы: " + member.files.join(", ")),
           director && muted("Распределяет задачи, проверяет результаты и отвечает в чате."), divider(),
+          director && !!b.parallel && muted(`Одновременно: до ${b.parallel}. Объединено повторных запросов: ${b.merged ?? 0}.`),
         ]),
         (detail || list) && ui.col({ w: "full", gap: 10 }, posts.length ? posts.slice().reverse().map(message) : [muted("Сообщений пока нет.")]),
         !detail && !list && !!latest && ui.col({ w: "full", gap: 8 }, [divider(), message(latest, 0)]),

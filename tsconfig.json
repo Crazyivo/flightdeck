@@ -1,0 +1,5 @@
+{
+  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
+  "include": ["accelerator/gui", "autopilot/gui", "swarm/gui", "mission-control/gui", "token-meter"],
+  "exclude": ["**/tests", "**/node_modules"]
+}

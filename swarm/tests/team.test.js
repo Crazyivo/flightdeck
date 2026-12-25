@@ -309,6 +309,21 @@ test('failed workers can be replaced', async () => {
   assert.equal(next.people[1].state, 'done')
 })
 
+test('duplicate pending requests merge by sender; after delivery a fresh review still runs', async () => {
+  const gate = Promise.withResolvers(), inputs = []
+  const room = team(async (_, p, batch) => { inputs.push(batch.map(x => x.from)); await gate.promise; return 'done' })
+  room.add([task('a')])
+  assert.throws(() => room.add([{ ...task('a'), name: 'other', focus: 'other' }]), /@a/)
+  room.post('core', 'a', 'check')
+  assert.deepEqual(room.post('core', '@a', 'check'), { sent: ['a'], merged: true })
+  room.post('user', 'a', 'check'); room.post('user', 'a', 'check')
+  assert.equal(room.messages, 3); assert.equal(room.snapshot().merged, 1)
+  gate.resolve(); await room.wait(signal, 0, true)
+  room.post('core', 'a', 'check'); await room.wait(signal, 0, true)
+  assert.deepEqual(inputs, [[], ['core', 'user', 'user'], ['core']])
+  assert.equal(room.turns, 3)
+})
+
 test('file ownership uses exact project paths for every patch operation', () => {
   const dir = process.cwd(), allowed = [fileKey(dir, 'gui/map.ts')]
   const change = body => checkPatch(dir, allowed, { patchText: `*** Begin Patch\n${body}\n*** End Patch` })

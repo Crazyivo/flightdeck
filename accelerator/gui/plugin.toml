@@ -1,7 +1,7 @@
 id = "accelerator"
 name = "Accelerator"
-version = "0.2.1"
+version = "0.3.0"
 contract = "1.22"
 entry = "init.ts"
-description = "Подсказки по файлам, память проекта, проверка команд и время работы в Build и AutoPilot. Управляет параллелизмом включённого Swarm."
+description = "Память проекта, поиск функций, диагностика и сравнение режимов в Build и AutoPilot. Тихий режим ограничивает нагрузку Swarm."
 capabilities = ["server-rpc"]

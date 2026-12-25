@@ -72,7 +72,18 @@ function commands(root, scripts) {
   return checks
 }
 
-export async function scan(directory, signal, { rootOnly = false } = {}) {
+// Script names alone say nothing about side effects. Only offer a batch for
+// simple separate runners, never builds, lifecycle hooks or chained scripts.
+function independent(scripts) {
+  const simple = { test: /^(?:node --test|vitest run|jest --runInBand)$/, typecheck: /^tsc --noEmit$/, lint: /^eslint (?:\.|src)$/ }
+  return Object.keys(simple).filter(key => {
+    const name = key === 'typecheck' && !scripts?.typecheck ? 'type-check' : key
+    return typeof scripts?.[name] === 'string' && simple[key].test(scripts[name].trim()) &&
+      !scripts['pre' + name] && !scripts['post' + name]
+  })
+}
+
+export async function scan(directory, signal, { rootOnly = false, width = 6 } = {}) {
   const files = [], root = new Set(), queue = [{ prefix: '', rules: [] }]
   let scripts, partial = false, visited = 0
   if ([homedir(), path.parse(directory).root].some(d => normalize(d) === normalize(directory)) ||
@@ -115,12 +126,14 @@ export async function scan(directory, signal, { rootOnly = false } = {}) {
   }
   for (let i = 0; i < queue.length && !full;) {
     signal?.throwIfAborted()
-    const batch = queue.slice(i, i + 6)
+    const batch = queue.slice(i, i + (width === 1 ? 1 : 6))
     i += batch.length
     await Promise.all(batch.map(visit))
   }
   signal?.throwIfAborted()
-  return { files: files.sort(), checks: commands(root, scripts), partial: partial || full }
+  const batch = independent(scripts)
+  return { files: files.sort(), checks: commands(root, scripts), partial: partial || full,
+    ...(batch.length > 1 && !partial && !full ? { batch } : {}) }
 }
 
 // One bounded, lazily refreshed snapshot shared by all chats and workers here.
@@ -140,15 +153,15 @@ export class Project {
         edited.every(file => this.snapshot.files.includes(file))) return
     this.expires = 0
   }
-  async get(retry = true) {
+  async get(retry = true, width = 6) {
     if (this.pending) return this.pending
     if (this.expires > Date.now()) return this.snapshot
     this.expires = Date.now() + 30_000
-    this.pending = scan(this.directory, this.signal, { rootOnly: this.rootOnly }).then(result => {
+    this.pending = scan(this.directory, this.signal, { rootOnly: this.rootOnly, width }).then(result => {
       this.pending = undefined
       // Share one retry. Under continuous edits never publish a stale file list
       // or hold the model indefinitely; leave the cache expired for the next call.
-      if (!this.expires && retry && !this.signal?.aborted) return this.get(false)
+      if (!this.expires && retry && !this.signal?.aborted) return this.get(false, width)
       if (!this.expires || this.signal?.aborted) result = { files: [], checks: {}, partial: true }
       // Even after a TTL refresh the path list is often identical. Keep its
       // lazy indexes, but always publish the newly detected commands and flags.
@@ -233,7 +246,7 @@ function lookup(files) {
 
 // An explicit source reference scopes the search, even when it is absent or
 // ignored. Never fall back to neighbours just because a directory matches.
-function references(query) {
+export function references(query) {
   const refs = new Set()
   for (const token of query.match(/`[^`\n]+`|"[^"\n]+"|[^\s"'`«»<>()\[\]{},;:!?=#|]+/gu) ?? []) {
     const ref = token.replace(/^[`"]|[`"]$/g, '').replace(/(?:\.+|:\d+(?::\d+)?)$/, '')

@@ -37,6 +37,10 @@ function plan(existing, tasks, directory) {
   const owners = existing.filter(p => !failed(p) || p.inFlight)
   const files = new Set(owners.flatMap(p => p.keys))
   const work = new Set(owners.map(p => `${p.role}:${p.focus}`.toLowerCase()))
+  const labelKey = text => text.normalize('NFC').replace(/\s+/g, ' ').replace(/[.!?]+$/, '').toLowerCase()
+  // Briefs are self-contained. Renaming a focus alone doesn't change the work.
+  const signature = p => JSON.stringify([labelKey(p.role), p.brief, [...p.after].sort()])
+  const assigned = new Map(owners.filter(p => !p.keys.length && p.state !== 'done').map(p => [signature(p), p.name]))
   const batch = tasks.map(t => {
     const name = string(t.name, 32).toLowerCase(), role = string(t.role, 32), focus = string(t.focus, 40)
     if (!/^[a-z][\w-]*$/.test(name) || names.has(name)) throw Error('Выбери уникальный адрес латиницей: ' + name)
@@ -50,9 +54,15 @@ function plan(existing, tasks, directory) {
       if (files.has(key)) throw Error(`У файла ${key} уже есть исполнитель.`)
       files.add(key)
     }
-    return { name, role, focus, brief: string(t.brief, 3000), files: owned, keys,
+    const member = { name, role, focus, brief: string(t.brief, 3000), files: owned, keys,
       after: [...new Set((t.after ?? []).map(s => string(s, 32).toLowerCase()))],
       state: 'waiting', inbox: [], turns: 0, controller: new AbortController() }
+    if (!keys.length) {
+      const key = signature(member), other = assigned.get(key)
+      if (other) throw Error(`У @${other} уже такое поручение. Используй его результат или уточни отдельные критерии.`)
+      assigned.set(key, name)
+    }
+    return member
   })
   const ordered = [], ready = new Set(existing.filter(p => !failed(p)).map(p => p.name))
   while (batch.length) {
@@ -72,14 +82,14 @@ export class Team {
     this.phase = 'ready'
     this.parallel = limit.people
     this.title = ''
-    this.version = this.turns = this.messages = this.seen = 0
+    this.version = this.turns = this.messages = this.seen = this.merged = 0
     this.people = []
     this.posts = []
     this.listeners = new Set()
   }
   snapshot() {
     return { sessionID: this.sessionID, enabled: true, version: this.version, phase: this.phase, title: this.title,
-      turns: this.turns, followUpsLeft: this.followUpsLeft, parallel: this.parallel, review: this.reviewState,
+      turns: this.turns, merged: this.merged, followUpsLeft: this.followUpsLeft, parallel: this.parallel, review: this.reviewState,
       ...(this.reviewer?.sessionID ? { reviewerID: this.reviewer.sessionID } : {}),
       people: this.people.map(({ name, role, focus, after, files, brief, state, sessionID, activity }) =>
         ({ name, role, focus, after, files, brief, state, ...(sessionID ? { sessionID } : {}),
@@ -149,6 +159,14 @@ export class Team {
       (target === 'all' || p.name === target || (group && p.role.toLowerCase() === group)))
     const core = from !== 'core' && ['all', 'core', 'coordinator'].includes(target)
     if (!peers.length && !core && !unavailable) throw Error('Нет доступных получателей: ' + target)
+    // A duplicate direct request cannot buy an extra worker turn. Keep user
+    // input, broadcasts, new revisions and the independent reviewer separate.
+    const peer = peers.length === 1 && peers[0].name === target ? peers[0] : undefined
+    if (wake && peer && peer !== this.reviewer && from !== 'user' &&
+        peer.inbox.some(({ direct, post }) => direct && post.from === from && post.text === text)) {
+      this.merged++; this.changed()
+      return { sent: [peer.name], merged: true }
+    }
     if (this.messages >= limit.messages) throw Error(from === 'user'
       ? 'Доска заполнена. Отправь сообщение в основной чат.'
       : 'Лимит сообщений исчерпан. Укажи нерешённые вопросы в итоговом ответе.')

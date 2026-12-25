@@ -46,6 +46,21 @@ test('only known script names are suggested, never command bodies', async t => {
   assert.equal(broken.partial, true); assert.deepEqual(broken.checks, {})
 })
 
+test('a parallel batch requires simple scripts and no lifecycle hooks, builds or unknown side effects', async t => {
+  const dir = await fixture(t, { 'src/ui/main.js': '' })
+  const scripts = { test: 'node --test', typecheck: 'tsc --noEmit', build: 'tsc', lint: 'eslint . --fix' }
+  const index = async extra => {
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { ...scripts, ...extra } }))
+    return scan(dir, undefined, { width: 1 })
+  }
+  const good = await index({})
+  assert.deepEqual(good.batch, ['test', 'typecheck']); assert.deepEqual(good, await scan(dir))
+  assert.deepEqual((await index({ lint: 'eslint src' })).batch, ['test', 'typecheck', 'lint'])
+  for (const extra of [{ posttest: 'cleanup' }, { pretypecheck: 'generate' }, { test: 'node --test && cleanup' }, { typecheck: 'tsc' }]) {
+    assert.equal((await index(extra)).batch, undefined)
+  }
+})
+
 test('root-only mode detects runners without visiting descendants or reading child ignore files', async t => {
   const dir = await fixture(t, {
     'package.json': JSON.stringify({ scripts: { build: 'builder' } }), 'pnpm-lock.yaml': '', 'pyproject.toml': '',

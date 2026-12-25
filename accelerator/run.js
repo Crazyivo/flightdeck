@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { Discovery } from './discovery.js'
 import { normalize, visible } from './project.js'
+import { Usage } from './insights.js'
 
 export const modes = {
   fast: { parallel: 1, hints: 3 },
@@ -85,6 +86,16 @@ class Clock {
 export class Task {
   calls = new Map()
   repairs = new Set()
+  touched = new Set()
+  receipts = new Map()
+  diagnostics = new Map()
+  batch = []
+  symbols = []
+  cacheHits = 0
+  compacted = 0
+  repeats = 0
+  peakChecks = 0
+  pressure = ''
   reviewFiles = new Set()
   inspectedBy = new Set()
   commands = new Map()
@@ -103,12 +114,14 @@ export class Task {
   changed = false
   review = ''
   clocks = { model: new Clock(), tools: new Clock(), wait: new Clock(), repair: new Clock() }
-  constructor({ sessionID, agent, started, directory, mode, checks, hints, query, swarm, suggestions = true }) {
+  constructor({ sessionID, agent, started, directory, mode, checks, hints, query, swarm, suggestions = true, tokens }) {
     Object.assign(this, { sessionID, agent, started, directory, mode, checks, hints, swarm, suggestions })
     this.discovery = new Discovery(directory, started)
+    this.usage = new Usage(sessionID, tokens)
     this.request(query, true)
   }
   request(text, user = false) {
+    if (/(?:по очереди|по одной|последовательн|не (?:запускай |выполняй )?(?:параллельн|одновременно)|\b(?:sequentially|serially|one at a time|in order|do not (?:run in parallel|parallelize))\b)/iu.test(text)) this.serial = true
     for (const part of (text ?? '').replace(/`/g, '').replace(/[ \t]+/g, ' ').split(clauses)) {
       if (skip.test(part) || prohibited.test(part)) {
         if (user && prohibited.test(part)) {
@@ -126,6 +139,7 @@ export class Task {
   }
   invalidate() {
     this.revision++
+    this.diagnostics.clear()
     this.passed.clear()
     this.commands.clear()
     this.review = ''
@@ -141,6 +155,12 @@ export class Task {
     for (const key of this.mode === 'fast' ? keys.slice(0, 1) : keys) this.required.add(key)
   }
   get needsReview() { return this.changed && this.swarm && this.mode === 'maximum' }
+  get parallel() { return this.pressure ? 1 : modes[this.mode].parallel }
+  get together() {
+    if (this.serial || this.busy || this.parallel < 2 || this.unavailable.size || this.failures.size) return []
+    const group = this.pending.filter(k => this.batch.includes(k) && this.checks[k] && !this.excluded.has(k))
+    return group.length < 2 ? [] : group.slice(0, 2).map(k => this.checks[k])
+  }
   get failed() { return new Set(this.failures.values()) }
   get pending() {
     return [...new Set([...this.required].filter(k => !this.passed.has(k)).concat([...this.failed]))]
@@ -179,6 +199,8 @@ export class Task {
     if (verifying) this.verifying++
     this.calls.set(id, { clock, revision: this.revision, overlap: this.writes > 0, verifying, review, reviewRound: this.reviewRound,
       tool: e.tool, edit, key, command: key ? command : undefined, background: e.input?.background })
+    if (key && !e.input?.background) this.peakChecks = Math.max(this.peakChecks,
+      [...this.calls.values()].filter(c => c.key && !c.background).length)
   }
   after(e, time = Date.now()) {
     const id = `${e.sessionID}:${e.id}`, call = this.calls.get(id)
@@ -199,14 +221,18 @@ export class Task {
           if (removed) this.reviewFiles.delete(key)
           else if (this.reviewFiles.size < 100) this.reviewFiles.add(key)
         }
-        if (removed) { if (ok) this.repairs.delete(f); continue }
+        if (removed) {
+          if (ok) { this.repairs.delete(f); this.touched.delete(f) }
+          continue
+        }
+        if (ok && !docs.test(f) && this.touched.size < 12) this.touched.add(f)
         if (ok && this.failed.size && this.repairs.size < 20) this.repairs.add(f)
       }
       this.update(this.checks)
       const ignore = !names.length || names.some(({ file }) => /(?:^|\/)\.gitignore$/i.test(file))
       const refresh = ignore || names.some(({ file }) => manifest.test(file))
       const edited = ok && !refresh && names.every(n => !n.removed) ? names.map(n => n.file) : undefined
-      return { refresh, edited, ignore }
+      return { refresh, edited, ignore, files: names.map(n => n.file) }
     }
     if (e.sessionID !== this.sessionID) {
       if (ok && e.tool === 'read' && !e.result?.metadata?.directory && e.result?.metadata?.type !== 'directory' &&
@@ -226,6 +252,7 @@ export class Task {
     }
     const { key, command } = call
     if (!key) return
+    this.diagnostics.delete(command)
     if (ok && !call.background && canonical(e.input?.command) === command && successfulShell(e, this.directory)) {
       this.failures.delete(command)
       this.unavailable.delete(command)
@@ -268,6 +295,8 @@ export class Task {
         'After edits call swarm(action="review",brief="changed files to read and acceptance criteria"), then swarm_wait. Resolve findings.'
     const guide = []
     if (missing.length) guide.push(`Pending: ${missing.join(', ')}.`)
+    if (this.together.length) guide.push(`If independent and permitted, issue these as parallel foreground shell calls in one step: ${this.together.join(', ')}. Run other checks separately.`)
+    else if ((this.parallel === 1 || this.serial) && missing.length > 1) guide.push('Run checks one at a time.')
     if (this.passed.size) guide.push(`Already passed: ${[...this.passed].map(k => this.command(k)).join(', ')}. Reuse until the next edit.`)
     if (this.unavailable.size) guide.push('Missing foreground result. Never retry a denial. Report unverified work or blocked.')
     else if (this.excluded.size && (this.manual || this.failures.size)) guide.push('Respect excluded checks. Report unverified work or blocked.')
@@ -280,6 +309,9 @@ export class Task {
     const times = Object.fromEntries(Object.entries(this.clocks).map(([k, clock]) => [k, clock.value(end)]))
     const keys = new Set([...this.required, ...this.failed, ...this.passed])
     return { mode: this.mode, active: !this.ended, elapsed: Math.max(0, end - this.started), times, fixes: this.fixes,
+      tokens: this.tokens ?? this.usage.tokens, pressure: this.pressure, parallel: this.parallel, peakChecks: this.peakChecks,
+      together: this.together, compacted: this.compacted, repeats: this.repeats, cacheHits: this.cacheHits,
+      diagnostics: [...this.diagnostics.values()], symbols: this.symbols,
       ...this.discovery.snapshot(), suggestions: this.suggestions,
       hints: this.hints, outcome: this.outcome ?? '', manual: this.manual, complete: this.complete,
       checks: [...keys].map(k => ({ name: this.command(k), status: this.failed.has(k) ? 'failed' : this.passed.has(k) ? 'passed' : 'pending' })),

@@ -6,8 +6,11 @@ import path from 'node:path'
 import { EventEmitter, on } from 'node:events'
 import { setImmediate as tick } from 'node:timers/promises'
 import plugin from '../server.js'
+import { Load } from '../insights.js'
 
 async function setup(t, options = {}) {
+  // CI host load should not select a different mode in integration tests.
+  if (!options.dir) t.mock.method(Load.prototype, 'sample', () => options.pressure ?? '')
   const dir = options.dir ?? await mkdtemp(path.join(tmpdir(), 'acc-server-'))
   if (!options.dir) {
     t.after(() => rm(dir, { recursive: true, force: true }))
@@ -34,24 +37,26 @@ async function setup(t, options = {}) {
     event: { async *subscribe({ signal }) { for await (const [e] of on(events, 'event', { signal })) yield e } },
   })
   t.after(dispose)
-  return { dir, store, sessions, calls, changed, api,
+  return { dir, store, sessions, calls, changed, api, hooks,
     state: (sessionID = 'root') => api.state({ sessionID }),
     configure: fields => api.configure({ sessionID: 'root', ...fields }),
-    async context(sessionID = 'root', text = 'Исправь корзину') {
+    async context(sessionID = 'root', text = 'Исправь корзину', extra = []) {
       const event = { sessionID, agent: sessions[sessionID].agent, system: [], messages: [
         { role: 'user', content: [{ type: 'text', text: 'old-user-message' }] },
         { role: 'user', content: [{ type: 'text', text }] },
+        ...extra,
       ] }
       await hooks.context(event)
       return event.system.map(p => p.text).join(' ')
     },
-    async tool(tool, input, exit = 0, sessionID = 'root') {
+    async tool(tool, input, exit = 0, sessionID = 'root', content) {
       const event = { sessionID, tool, input, id: String(++id) }
       await hooks['execute.before'](event)
-      await hooks['execute.after']({ ...event, status: 'completed', result: { metadata: { exit } } })
+      await hooks['execute.after']({ ...event, status: 'completed', result: { content, metadata: { exit } } })
+      return event.id
     },
-    async emit(type, created, sessionID = 'root') {
-      events.emit('event', { type, data: { sessionID, assistantMessageID: 'a' }, created }); await tick()
+    async emit(type, created, sessionID = 'root', tokens) {
+      events.emit('event', { type, data: { sessionID, assistantMessageID: 'a', tokens }, created }); await tick()
     },
   }
 }
@@ -63,7 +68,7 @@ test('Build sees relevant paths; settings are scoped, serialized and pinned to t
   assert.match(prompt, /cart\.js/); assert.doesNotMatch(prompt, /old-user-message|body-will-stay-local|With Swarm enabled/)
   assert.deepEqual(h.calls.map(c => c.action), ['glob', 'read'])
   await Promise.all([h.configure({ note: 'Решение: корзина в одном модуле.' }), h.configure({ mode: 'fast' })])
-  assert.deepEqual(await h.api.policy({ sessionID: 'root' }), { mode: 'balanced', parallel: 3 })
+  assert.deepEqual(await h.api.policy({ sessionID: 'root' }), { mode: 'balanced', parallel: 3, adaptive: true })
   assert.equal((await h.state()).mode, 'fast')
   assert.equal((await h.api.policy({ sessionID: 'next' })).parallel, 1)
   assert(h.changed.every(v => Object.keys(v).join() === 'sessionID'))
@@ -295,7 +300,8 @@ test('AutoPilot refuses read-only evidence and a failed review; worker changes r
   h.sessions.reviewer = { ...h.sessions.w }
   await h.configure({ mode: 'maximum' }); assert.match(await h.context(), /6 concurrent/)
   assert.match(await h.context('w'), /assigned files/)
-  await h.context('reviewer')
+  const review = await h.context('reviewer')
+  assert.match(review, /fresh inspection/); assert.doesNotMatch(review, /reuse board|Local suggestions/)
   const pass = () => h.tool('autopilot', { action: 'pass' })
   await h.tool('edit', { path: 'cart.js' }, 0, 'w'); await h.tool('autopilot', { action: 'check' })
   await h.tool('read', { path: 'cart.js' }); await assert.rejects(pass(), /npm test/)
@@ -343,4 +349,146 @@ test('changing the manifest refreshes required commands; delayed end events do n
   const run = (await h.state()).run
   assert.equal(run.elapsed, 100); assert.equal(run.times.model, 70); assert(!run.active)
   await h.emit('session.deleted', 620); assert.equal((await h.state()).run, undefined)
+})
+
+test('symbol lookups are chat-local, expire on source changes and cannot broaden explicit paths', async t => {
+  const h = await setup(t), { root } = h.sessions
+  h.sessions.other = { ...root }
+  const text = 'export function computeTotal() { return "not in prompts" }'
+  await h.context(); await h.tool('read', { path: 'cart.js' }, 0, 'root', text)
+  assert.equal((await h.state()).symbolCount, 1)
+  await h.emit('session.execution.succeeded', 180); root.time = { busy: 200 }
+  const prompt = await h.context('root', 'Find computeTotal()')
+  assert.match(prompt, /"definitions":\[\{"file":"cart.js","symbol":"computeTotal","line":1/)
+  assert.doesNotMatch(prompt, /not in prompts/)
+  assert.doesNotMatch(await h.context('other', 'Find computeTotal()'), /cart.js/)
+  root.time = { busy: 300 }; assert.doesNotMatch(await h.context('root', 'Find computeTotal in missing.js'), /cart.js/)
+  await writeFile(path.join(h.dir, 'cart.js'), 'something entirely different')
+  root.time = { busy: 400 }; assert.doesNotMatch(await h.context('root', 'Find computeTotal()'), /cart.js/)
+  await h.tool('read', { path: 'cart.js' }, 0, 'root', text)
+  await h.tool('write', { path: 'cart.js' }, 0, 'other')
+  assert.equal((await h.state()).symbolCount, 0)
+  assert.doesNotMatch(JSON.stringify([...h.store]), /computeTotal|not in prompts/)
+})
+
+test('successful read receipts allow exact duplicates only until an edit, permission change or opt-out', async t => {
+  const h = await setup(t), content = '1: export class ShoppingCart {}\n' + ' '.repeat(500)
+  await h.context()
+  const messages = []
+  const read = async () => {
+    const input = { path: 'cart.js' }, id = await h.tool('read', input, 0, 'root', content)
+    messages.push({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'read', input }] },
+      { role: 'tool', content: [{ type: 'tool-result', id, name: 'read', result: { type: 'content', value: [{ type: 'text', text: content }] } }] })
+  }
+  const invoke = async () => {
+    const event = { sessionID: 'root', agent: 'build', messages: messages.slice(), system: [] }
+    await h.hooks.context(event)
+    return event.messages.at(-1).content[0].result.value[0].text
+  }
+  await read(); await read(); assert.match(await invoke(), /Identical read/)
+  assert.equal((await h.state()).run.repeats, 1)
+  assert.equal((await h.state()).run.cacheHits, 1)
+  await h.tool('write', { path: 'cart.js' }); assert.equal(await invoke(), content)
+  assert.equal((await h.state()).run.repeats, 0)
+  await read(); await read(); assert.match(await invoke(), /Identical read/)
+  assert.equal((await h.state()).run.cacheHits, 2)
+  h.sessions.root.permissions = [{ action: 'read', resource: '*', effect: 'deny' }]
+  assert.equal(await invoke(), content); assert.equal((await h.state()).symbolCount, 0)
+  await h.configure({ optimize: false }); h.sessions.root.permissions = []; h.sessions.root.time.busy++
+  await h.context(); await read(); await read(); assert.equal(await invoke(), content)
+  assert.equal((await h.state()).symbolCount, 0)
+})
+
+test('prepare only indexed neighbours after visible reads; respect narrower follow-ups, pressure and mixed case', async t => {
+  const options = {}, h = await setup(t, options)
+  for (const name of ['CartView.ts', 'Totals.ts', 'CartView.test.ts']) await writeFile(path.join(h.dir, name), '')
+  const text = 'Покажи зависимости CartView', content = "import { total } from './Totals'\nexport class CartView {}"
+  const input = { path: 'CartView.ts' }
+  await h.context('root', text)
+  const id = await h.tool('read', input, 0, 'root', content)
+  const messages = [{ role: 'assistant', content: [{ type: 'tool-call', id, name: 'read', input }] },
+    { role: 'tool', content: [{ type: 'tool-result', id, name: 'read', result: { type: 'text', value: content } }] }]
+  assert.equal((await h.state()).symbolCount, 1)
+  assert.doesNotMatch(await h.context('root', text), /Totals/)
+  assert.match(await h.context('root', text, messages), /Totals\.ts/)
+  assert.doesNotMatch(await h.context('root', 'CartView.ts и зависимости', messages), /Totals/)
+  options.pressure = 'memory'
+  assert.doesNotMatch(await h.context('root', text, messages), /Totals/)
+  assert.equal((await h.state()).run.parallel, 1)
+  options.pressure = ''
+  await h.tool('edit', { path: process.platform === 'win32' ? 'cartview.ts' : 'CartView.ts' })
+  assert.equal((await h.state()).symbolCount, 0)
+  assert.doesNotMatch(await h.context('root', text, messages), /Totals/)
+})
+
+test('the native shell plan is withdrawn for serial instructions, exclusions, low limits and a busy CPU', async t => {
+  const options = {}, h = await setup(t, options)
+  await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', typecheck: 'tsc --noEmit' } }))
+  const afterEdit = async text => {
+    h.sessions.root.time.busy++
+    await h.context('root', text); await h.tool('edit', { path: 'cart.js' })
+    return h.context('root', text)
+  }
+  assert.match(await afterEdit('Исправь корзину'), /parallel foreground shell calls/)
+  options.pressure = 'cpu'
+  assert.match(await h.context(), /one at a time/)
+  assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 1)
+  options.pressure = ''
+  assert.match(await afterEdit('Проверяй по очереди'), /one at a time/)
+  assert.doesNotMatch(await afterEdit('Исправь, но не запускай тесты'), /parallel foreground|npm test/)
+  await h.configure({ mode: 'fast' })
+  assert.doesNotMatch(await afterEdit('Исправь корзину'), /parallel foreground/)
+})
+
+test('verified co-edits persist as bounded path pairs; an edit or forget invalidates the association', async t => {
+  const h = await setup(t)
+  await writeFile(path.join(h.dir, 'rules.js'), '')
+  const edit = async () => {
+    await h.context()
+    for (const file of ['cart.js', 'rules.js']) await h.tool('edit', { path: file })
+  }
+  await edit(); await h.emit('session.execution.succeeded', 130)
+  assert.deepEqual((await h.state()).pairs, [])
+  h.sessions.root.time.busy = 200; await edit(); await h.tool('shell', { command: 'npm test' })
+  await h.emit('session.execution.succeeded', 230)
+  const restart = await setup(t, h); await restart.context()
+  assert.deepEqual((await restart.state()).pairs, [['cart.js', 'rules.js']])
+  await restart.tool('edit', { path: 'rules.js' }); await tick()
+  assert.deepEqual((await restart.state()).pairs, [])
+  const cleared = await h.configure({ forget: true }); assert.deepEqual(cleared.pairs, []); assert.deepEqual(cleared.history, [])
+})
+
+test('game and quiet mode throttle work without downgrading Maximum, verification or review', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [] } })
+  await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', typecheck: 'tsc --noEmit', lint: 'eslint .', build: 'tsc' } }))
+  await h.configure({ mode: 'maximum' })
+  const prompt = await h.context('root', 'Исправь корзину, только смотри у меня катка')
+  assert.match(prompt, /up to 1 concurrent/); assert.match(prompt, /independent Swarm review/)
+  await h.tool('edit', { path: 'cart.js' })
+  const { run } = await h.state(); assert.equal(run.pressure, 'game'); assert.equal(run.review, 'pending')
+  assert.equal(run.checks.length, 4); assert.deepEqual(run.together, [])
+  assert.match(await h.context(), /one at a time/)
+  await h.configure({ quiet: true }); h.sessions.root.time.busy = 200; await h.context()
+  assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 1)
+  assert.equal((await h.state()).run.pressure, 'quiet')
+  assert.equal((await h.configure({ quiet: false })).run.mode, 'maximum')
+  await assert.rejects(h.configure({ quiet: 'no' })); await assert.rejects(h.configure({ optimize: 42 }))
+})
+
+test('diagnostics and usage stay separate from check evidence and private tool output', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w' }] } })
+  h.sessions.root.tokens = { input: 100 }
+  h.sessions.w = { ...h.sessions.root, tokens: { input: 0 }, metadata: { swarmOwner: 'root' } }
+  await h.context(); await h.context('w')
+  await h.emit('session.step.ended', 105, 'root', { input: 32, output: 18 })
+  await h.emit('session.usage.updated', 106, 'root', { input: 150 })
+  await h.emit('session.step.ended', 107, 'w', { input: 9 })
+  await h.tool('shell', { command: 'npm test' }, 1, 'root', 'TypeError: secret details\n    at f (cart.js:15:2)')
+  const prompt = await h.context(); assert.match(prompt, /TypeError/); assert.doesNotMatch(prompt, /secret details/)
+  const { run } = await h.state(); assert.equal(run.tokens, 59); assert(!run.complete)
+  assert.deepEqual(run.diagnostics, [{ kind: 'TypeError', file: 'cart.js', line: 15 }])
+  await h.tool('shell', { command: 'npm test' }); assert.deepEqual((await h.state()).run.diagnostics, [])
+  await h.emit('session.execution.succeeded', 300)
+  const state = await h.state(); assert.equal(state.run.tokens, 59); assert.equal(state.history[0].checked, 1)
+  assert.equal(state.history[0].tokens, 59); assert.equal(state.history[0].fixes, 1)
 })

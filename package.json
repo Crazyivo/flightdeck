@@ -1,14 +1,14 @@
 {
   "name": "flightdeck",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "node --test */tests/*.test.js scripts/*.test.js",
+    "test": "node --test",
     "benchmark": "node scripts/benchmark.mjs",
-    "typecheck": "tsc -p accelerator/gui && tsc -p autopilot/gui && tsc -p swarm/gui && tsc -p mission-control/gui && tsc -p token-meter",
-    "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/server.js && npm run typecheck"
+    "typecheck": "tsc --noEmit",
+    "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/context.js && node --check accelerator/insights.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/server.js && npm run typecheck"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",

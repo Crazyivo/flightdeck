@@ -87,6 +87,7 @@ export default plugin.defineWindow(ctx => {
       page: on => { memory = on; confirming = false; changed.Fire() },
       select: mode => sync("configure", { mode }),
       suggest: suggestions => { confirming = false; sync("configure", { suggestions }) },
+      toggle: (key, value) => { confirming = false; sync("configure", { [key]: value }) },
       save: () => { if (editor.Text().length <= 480) sync("configure", { note: editor.Text() }) },
       forget: () => {
         if (confirming) sync("configure", { forget: true })

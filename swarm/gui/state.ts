@@ -5,7 +5,7 @@ export type Person = {
 export type Post = { from: string; to: string[]; text: string; deferred?: string[]; kind: "brief" | "message" | "notice" | "handoff" | "result" | "error" }
 export type Board = {
   enabled: boolean; title: string; phase: "ready" | "planning" | "running" | "done" | "stopped" | "error"
-  people: Person[]; posts: Post[]; version: number; error?: string; followUpsLeft?: number
+  people: Person[]; posts: Post[]; version: number; error?: string; followUpsLeft?: number; merged?: number; parallel?: number
 }
 
 export function empty(enabled = false): Board {

@@ -96,6 +96,20 @@ test('only the enabled chat gets coordinator tools; new turns reset the team', a
   assert.deepEqual(h.prompts, [])
 })
 
+test('adaptive capacity slows queued work without stopping active workers or losing the reserved review', async t => {
+  let parallel = 2
+  const h = await setup(t, async () => ({ parallel, adaptive: true, mode: 'maximum' })), owner = await h.start()
+  const tasks = Array.from('abcd', name => ({ name, role: 'QA', focus: name, brief: 'Check ' + name }))
+  await h.call(owner, 'swarm', { action: 'add', tasks }); await tick()
+  assert.equal(h.prompts.length, 2)
+  const finish = async i => { h.sessions.get(h.prompts[i].sessionID).release(); await tick() }
+  parallel = 1; await finish(0); assert.equal(h.prompts.length, 2)
+  await finish(1); assert.equal(h.prompts.length, 3); assert.equal(h.interrupted.length, 0)
+  parallel = 3; await finish(2); await finish(3)
+  assert.equal((await h.call(owner, 'swarm_wait', {})).parallel, 3)
+  await assert.rejects(h.call(owner, 'swarm', { action: 'add', tasks: Array.from('efghi', name => ({ name, role: 'QA', focus: name, brief: name })) }), /Maximum/)
+})
+
 test('Accelerator policy is applied once; the independent reviewer cannot edit or approve from a prior read', async t => {
   const calls = [], h = await setup(t, async ({ sessionID }) => {
     calls.push(sessionID); return { mode: 'maximum', parallel: 6 }
@@ -158,7 +172,7 @@ test('workers inherit model and permissions, can only edit owned files, and stop
 test('worker events and tools refresh only their own idle deadline, even with a queue', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const h = await setup(t, async () => ({ parallel: 2 })), owner = await h.start()
-  const extra = name => ({ ...worker, name, focus: name, files: [] })
+  const extra = name => ({ ...worker, name, focus: name, brief: `Проверь ${name}`, files: [] })
   await h.call(owner, 'swarm', { action: 'add', tasks: [worker, extra('second'), extra('third')] })
   await tick()
   const [a,b] = h.prompts.map(p => p.sessionID)

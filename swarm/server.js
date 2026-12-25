@@ -8,7 +8,7 @@ const task = object({ name: str, role: str, focus: str, brief: str, after: list(
 const cursor = { type: 'integer', minimum: 0 }
 const tools = {
   swarm: {
-    description: 'Coordinate this team. action add: title and tasks[] with unique lowercase Latin name, role, focus, self-contained brief, optional after[] (names required first) and files[] (exclusive project-relative paths, otherwise read only). review: supply brief with files and criteria for an independent read-only review after all edits; uses one worker slot, reuses that worker for rechecks. title: rename this task. kill: name. status: current work.',
+    description: 'Coordinate this team. action add: title and tasks[] with unique lowercase Latin name, role, focus, distinct self-contained brief, optional after[] (names required first) and files[] (exclusive project-relative paths, otherwise read only). review: supply brief with files and criteria for an independent read-only review after all edits; uses one worker slot, reuses that worker for rechecks. title: rename this task. kill: name. status: current work.',
     input: object({ action: { type: 'string', enum: ['add', 'review', 'kill', 'status', 'title'] }, title: str, tasks: list(task), name: str, brief: str }, ['action']),
   },
   post_message: {
@@ -66,6 +66,19 @@ export default {
     const rooms = new Map(), workers = new Map(), controller = new AbortController()
     const directory = ctx.location.directory
     const accelerator = ctx.rpc({ id: 'accelerator', methods: { policy: rpcMethod(object({ sessionID: str })) }, events: {} })
+    async function capacity(room, first = false) {
+      const request = room.capacityRequest = Symbol()
+      const policy = await accelerator.policy({ sessionID: room.sessionID }).catch(() => null)
+      if (!active(room) || !Number.isInteger(policy?.parallel) || policy.parallel < 1 || policy.parallel > 9 ||
+          !first && room.capacityRequest !== request) return
+      // Keep the review requirement pinned, even if the user turns the load
+      // limit on or off while earlier assignments are still running.
+      if (first && !room.people.length) {
+        room.reserveReview = policy.mode === 'maximum' && ['build', 'autopilot'].includes(room.agent)
+        room.adaptive = policy.adaptive === true
+      }
+      room.parallel = policy.parallel
+    }
     let rpc
     const notify = sessionID => { void rpc.events.emit('changed', { sessionID }).catch(() => {}) }
     const interrupt = sessionID => ctx.session.interrupt({ sessionID, resume: false })
@@ -120,6 +133,7 @@ export default {
         const last = messages.findLast(m => m.type === 'assistant')
         if (index < 0 || !last || last.id === p.last || messages.indexOf(last) <= index || last.error || last.finish !== 'stop') throw Error('Неполный ответ.')
         p.last = last.id
+        if (room.adaptive && room.people.some(m => m.state === 'waiting' || m.inbox.length)) await capacity(room)
         return last.content.filter(c => c.type === 'text').map(c => c.text).join('\n')
       } finally {
         signal.removeEventListener('abort', stop)
@@ -155,6 +169,7 @@ export default {
         if (op === 'enable') return (room ?? create(sessionID)).snapshot()
         if (!room) return off(sessionID)
         if (op === 'post') {
+          if (room.adaptive) await capacity(room)
           try { room.post('user', to, text) }
           catch (error) { return { ...room.snapshot(), error: error.message } }
         } else {
@@ -178,11 +193,9 @@ export default {
           if (!active(room) || (worker && (worker.p.state !== 'working' || !readable.includes(name)))) throw Error('Swarm выключен или задание завершено.')
           signal.throwIfAborted()
           if (name === 'swarm') {
-            if (!room.people.length && ['add', 'review'].includes(input.action)) {
-              const policy = await accelerator.policy({ sessionID }).catch(() => null)
+            if ((!room.people.length || room.adaptive) && ['add', 'review'].includes(input.action)) {
+              await capacity(room, !room.people.length)
               signal.throwIfAborted()
-              if (Number.isInteger(policy?.parallel) && policy.parallel > 0 && policy.parallel <= 9) room.parallel = policy.parallel
-              room.reserveReview = policy?.mode === 'maximum' && ['build', 'autopilot'].includes(room.agent)
             }
             if (input.action === 'add') room.add(input.tasks, input.title)
             if (input.action === 'review') room.review(input.brief)
@@ -190,6 +203,8 @@ export default {
             if (input.action === 'title') room.rename(input.title)
           }
           if (name === 'post_message') {
+            if (room.adaptive && input.wake !== false && input.to !== 'core') await capacity(room)
+            signal.throwIfAborted()
             const receipt = room.post(worker?.p.name ?? 'core', input.to, input.text, input.wake)
             return { content: JSON.stringify(receipt) }
           }

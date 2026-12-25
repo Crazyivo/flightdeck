@@ -24,7 +24,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp)
     $files = @(Get-ChildItem -LiteralPath (Join-Path $pack 'plugins') -File -Recurse -Force)
-    if ($files.Count -ne 35) { throw 'Unexpected package contents' }
+    if ($files.Count -ne 37) { throw 'Unexpected package contents' }
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'token-meter'))
     $conflict = Join-Path $root 'token-meter\init.ts'
     [IO.File]::WriteAllText($conflict, 'existing')
@@ -33,6 +33,11 @@ try {
     [IO.Directory]::Move((Join-Path $root 'token-meter'), (Join-Path $root 'unrelated'))
     & $installer Install
     & $installer Install
+    foreach ($plugin in 'accelerator','autopilot','swarm') {
+        $server = Join-Path $root "$plugin\server.js"
+        node --input-type=module -e "import { pathToFileURL } from 'node:url'; const {default: plugin} = await import(pathToFileURL(process.argv[1])); if (plugin.id !== process.argv[2] || typeof plugin.setup !== 'function') throw Error('Invalid plugin')" $server $plugin
+        if ($LASTEXITCODE -ne 0) { throw "Could not load installed plugin: $plugin" }
+    }
     foreach ($file in $files) {
         $rel = $file.FullName.Substring((Join-Path $pack 'plugins').Length + 1)
         $installed = Join-Path $root $rel
@@ -50,7 +55,7 @@ try {
     & $installer Install
     if (!(Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.config\opencode\plugins\mission-control\plugin.toml'))) { throw 'Wrong default path' }
     & $installer Uninstall
-    Write-Host 'PASS: checksum, paths, 35 files, conflicts, repeated install/removal, unrelated plugins'
+    Write-Host 'PASS: checksum, paths, 37 files, server imports, conflicts, repeated install/removal, unrelated plugins'
 } finally {
     $env:XDG_CONFIG_HOME = $beforeConfig
     $env:USERPROFILE = $beforeHome

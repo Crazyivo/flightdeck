@@ -2,20 +2,27 @@ import ui from "@opencode/ui"
 
 export type Mode = "fast" | "balanced" | "maximum"
 type Status = "pending" | "failed" | "passed"
+type Summary = { mode: Mode; count: number; checked: number; eligible: number; elapsed: number; fixes: number; tokens?: number; measured: number }
+type Reason = "quiet" | "game" | "memory" | "cpu"
 type Run = {
   mode: Mode; active: boolean; elapsed: number; times: { model: number; tools: number; wait: number; repair: number }
   fixes: number; hints: string[]; outcome: string; manual: boolean; complete: boolean
   checks: { name: string; status: Status }[]; review: "" | Status
   reads?: number; searches?: number; firstReadMs?: number; hintHits?: number; hintCount?: number
+  pressure?: Reason | ""; parallel?: number; peakChecks?: number; together?: string[]; compacted?: number; repeats?: number; cacheHits?: number; tokens?: number
+  diagnostics?: { kind: string; file?: string; line?: number; expected?: string; actual?: string }[]
+  symbols?: { file: string; symbol: string; line: number }[]
 }
 export type State = {
   sessionID: string; mode: Mode; note: string; repairs: string[]; runners: string[]; count: number; partial: boolean
   commands: string[]; run?: Run; storageError: boolean; monitoring: boolean; indexing: boolean; suggestions?: boolean
+  quiet?: boolean; optimize?: boolean; symbolCount?: number; pairs?: string[][]; history?: Summary[]
 }
 type Actions = {
   editor: Editor; memory: boolean; confirming: boolean; saving: boolean; error: boolean
   page: (memory: boolean) => void; select: (mode: Mode) => void; save: () => void; forget: () => void; refresh: () => void
   suggest: (enabled: boolean) => void
+  toggle: (key: "quiet" | "optimize", value: boolean) => void
 }
 const modes = { fast: "Fast", balanced: "Balanced", maximum: "Maximum" }
 const help = {
@@ -29,6 +36,26 @@ const title = (s: string) => ui.text(s, { color: ink, size: 13, weight: "medium"
 const detail = (s: string) => ui.text(s, { w: "full", color: muted, size: 12, lineHeight: 17, wrap: true })
 const rule = () => ui.box({ w: "full", h: 1, fill: "border-weak" })
 const time = (ms: number) => ms < 1000 ? `${Math.round(ms)} мс` : ms < 60000 ? `${String(Math.round(ms / 100) / 10).replace(".", ",")} с` : `${Math.floor(ms / 60000)} мин ${Math.floor(ms / 1000) % 60} с`
+const number = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ")
+const reasons = { quiet: "Тихий режим", game: "Идёт игра", memory: "Мало памяти", cpu: "Процессор загружен" }
+
+function toggle(key: "quiet" | "optimize", name: string, state: State, a: Actions) {
+  if (typeof state[key] !== "boolean") return
+  return ui.row(row, [title(name), ui.switch({ key: "acc-" + key, label: name, checked: state[key] === true, disabled: a.saving,
+    onChange: e => { if (typeof e.checked === "boolean") a.toggle(key, e.checked) } })])
+}
+
+function comparison(rows: Summary[]) {
+  return ui.col({ w: "full", gap: 8 }, [
+    title("Сравнение режимов"),
+    detail("До 30 задач с запуска сервера. Время и токены — медианы. Доля успешных проверок учитывает только задачи, требующие проверки."),
+    ...rows.map(r => ui.col({ w: "full", gap: 3 }, [
+      ui.row(row, [title(`${modes[r.mode]} · задач: ${r.count}`), ui.text(time(r.elapsed), { color: ink, size: 13, tabular: true, weight: "medium" })]),
+      detail([r.eligible ? `Проверено: ${r.checked} из ${r.eligible}` : "Без проверок", `Сбоев: ${r.fixes}`,
+        r.tokens !== undefined ? `Токены: ${number(r.tokens)}${r.measured < r.count ? ` (${r.measured} из ${r.count})` : ""}` : ""].filter(Boolean).join(" · ")),
+    ])),
+  ])
+}
 
 export function gauge(size: number) {
   return ui.canvas({ w: size, h: size, viewBox: [24, 24], shapes: [
@@ -68,6 +95,10 @@ function checks(run: Run, stale: boolean) {
       total > 0 && ui.text(`Прошло команд: ${passed} из ${total}`, { color: muted, size: 12, tabular: true }),
     ]),
     ...run.checks.map(item => check(item.name, item.status)),
+    ...(run.diagnostics ?? []).map(d => detail([d.kind, d.file ? `${d.file}:${d.line}` : "",
+      d.expected ? `Ожидалось ${d.expected}, получено ${d.actual}` : ""].filter(Boolean).join(" · "))),
+    run.active && !!run.together?.length && detail(`Можно запустить вместе: ${run.together.join(", ")}.`),
+    (run.peakChecks ?? 0) > 1 && detail(`Одновременных проверок: ${run.peakChecks}`),
     !!run.review && check("Ревью Swarm", run.review, true),
     run.manual && detail("Команды не определены. Проверь результат вручную."),
   ])
@@ -85,6 +116,9 @@ function discovery(run: Run) {
       help: "Разные исходные файлы проекта и вызовы glob и grep. Действия исполнителей не входят в счётчики." }),
     run.firstReadMs !== undefined && detail(`До первого чтения: ${time(run.firstReadMs)}`),
     run.hintHits !== undefined && detail(offered ? `Прочитано файлов из подсказок: ${run.hintHits} из ${offered}` : "Подсказки путей не отправлялись."),
+    !!run.cacheHits && detail(`Повторных разборов кода пропущено: ${run.cacheHits}.`),
+    !!run.repeats && detail(`В последнем запросе свёрнуто повторов: ${run.repeats}. Убрано символов: ${number(run.compacted ?? 0)}.`),
+    !!run.symbols?.length && paths(run.symbols.map(s => `${s.symbol} · ${s.file}:${s.line}`)),
   ])
 }
 
@@ -100,6 +134,7 @@ function timing(run: Run, width: number) {
     ui.row(row, [title(`${run.active ? "В работе" : run.outcome === "failed" ? "Ошибка" : run.outcome === "interrupted" ? "Прервано" : "Время задачи"} · ${modes[run.mode]}`),
       ui.text(time(run.elapsed), { color: ink, tabular: true, weight: "semibold", size: 16 })]),
     bar("Модель", run.times.model), bar("Инструменты", run.times.tools), bar("Ждём Swarm", run.times.wait),
+    run.tokens !== undefined && detail(`Токены с учётом кэша и Swarm: ${number(run.tokens)}`),
     !!run.fixes && detail(`Сбоев проверок: ${run.fixes}. На исправление: ${time(run.times.repair)}. Это время входит в общую длительность.`),
   ])
 }
@@ -112,7 +147,7 @@ function paths(files: string[]) {
 export function panel(view: View, width: number, state: State | undefined, a: Actions) {
   const run = state?.run, text = a.editor.Text(), invalid = text.length > 480
   return ui.col({ w: width, maxH: 530, scrollY: true, gap: 12, pad: 15, radius: 14, fill: "bg-base", border: "border-weak", borderWidth: 1, shadow: "floating" }, [
-    ui.row(row, [gauge(21), ui.text("Accelerator", { size: 16, color: ink, role: "heading", weight: "semibold", grow: 1, minW: 0 }),
+    ui.row(row, [gauge(21), ui.text("Accelerator", { size: 16, color: ink, role: "heading", weight: "semibold", grow: 1, minW: 0, truncate: true }),
       ui.button({ key: "acc-memory", text: a.memory ? "К задаче" : "Память", variant: "ghost", size: "small", onPress: () => a.page(!a.memory) }),
       ui.button({ key: "acc-reload", label: "Обновить индекс", help: "Обновить индекс", icon: "refresh", variant: "ghost", size: "small", disabled: a.saving, onPress: a.refresh }),
     ]),
@@ -134,10 +169,14 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
         ]),
         detail("Для модели и исполнителей со следующей задачи."),
       ]),
+      toggle("optimize", "Индекс кода и сжатие повторов", state, a),
+      state.optimize !== undefined && detail(state.suggestions ? `Только по открытым файлам. Символов в чате: ${state.symbolCount ?? 0}.` : "Для индекса кода включи подсказки путей."),
+      !!state.pairs?.length && title("Менялись вместе до проверки"),
+      !!state.pairs?.length && paths(state.pairs.map(pair => pair.join("  ·  "))),
       rule(), title("Файлы после исправлений"), state.repairs.length ? paths(state.repairs) : detail("Здесь появятся пути после успешной перепроверки."),
       !!state.runners.length && detail(`Сохранённые команды: ${state.runners.join(", ")}`),
       !!run?.hints.length && title("Подобранные файлы задачи"), !!run?.hints.length && paths(run.hints),
-      (state.note || state.repairs.length > 0 || state.runners.length > 0) && ui.row(row, [
+      (!!state.note || state.repairs.length > 0 || state.runners.length > 0 || !!state.history?.length || !!state.symbolCount || !!state.pairs?.length) && ui.row(row, [
         ui.button({ key: "acc-forget", size: "small", variant: "outline", text: a.confirming ? "Удалить всю память" : "Очистить память", disabled: a.saving, onPress: a.forget }),
         a.confirming && ui.button({ key: "acc-cancel", size: "small", variant: "ghost", text: "Отмена", onPress: () => a.page(true) }),
       ]),
@@ -157,7 +196,12 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
         ])
       })),
       detail(help[state.mode]), state.partial && state.indexing && detail("Часть файлов недоступна или достигнут лимит индекса."),
+      toggle("quiet", "Тихий режим", state, a),
+      state.quiet !== undefined && detail(state.quiet || run?.active && run.pressure
+        ? `${state.quiet ? reasons.quiet : run?.pressure ? reasons[run.pressure] : ""}. Swarm запускает по одному исполнителю. Модель получает просьбу проверять по очереди.`
+        : "При высокой нагрузке Accelerator сам уменьшит число одновременных задач."),
       run && rule(), run && timing(run, width), run && discovery(run),
+      !!state.history?.length && rule(), !!state.history?.length && comparison(state.history),
     ])),
   ])
 }
