@@ -4,11 +4,12 @@ param([Parameter(Mandatory)][ValidateSet('Install','Uninstall')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'plugins'
 $names = 'autopilot','swarm','mission-control','token-meter'
+# Preserve the original marker so FlightDeck recognises v0.1.0 installs.
 $marker = '.opencode-plugin-pack'
 $config = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
 if ($config -notmatch '^[A-Za-z]:[\\/]') { throw 'Expected a local, absolute configuration path.' }
 $root = [IO.Path]::GetFullPath((Join-Path $config 'opencode\plugins'))
-Write-Host "OpenCode plugins: $root"
+Write-Host "FlightDeck for OpenCode | $Action | $root"
 
 function Check-Path($path) {
     $item = Get-Item -LiteralPath $path -Force

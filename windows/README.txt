@@ -1,5 +1,5 @@
-OpenCode Plugin Pack для Windows
-https://github.com/Crazyivo/opencode-plugin-pack
+FlightDeck for OpenCode · Windows
+https://github.com/Crazyivo/flightdeck
 
 Проверено в OpenCode Desktop 2.6.7 для Windows. Интерфейс плагинов на русском.
 Нужны установленный OpenCode и настроенная модель. Архив не содержит ключей

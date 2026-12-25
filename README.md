@@ -1,8 +1,10 @@
-# OpenCode Plugin Pack
+# FlightDeck for OpenCode
 
-Четыре плагина для **OpenCode Desktop** с русским интерфейсом. Составьте план задачи, распределите работу между агентами и следите за расходом токенов прямо в чате.
+*Plan. Execute. Coordinate. Monitor.*
 
-**[Скачать ZIP для Windows](https://github.com/Crazyivo/opencode-plugin-pack/releases/download/v0.1.0/opencode-plugin-pack-0.1.0-windows.zip)** · [Все выпуски](https://github.com/Crazyivo/opencode-plugin-pack/releases) · [English quick start](#english-quick-start)
+FlightDeck объединяет четыре плагина для **OpenCode Desktop** с русским интерфейсом. Составьте план задачи, распределите работу между агентами и следите за расходом токенов прямо в чате.
+
+**[Скачать FlightDeck для Windows](https://github.com/Crazyivo/flightdeck/releases/download/v0.1.1/flightdeck-0.1.1-windows.zip)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start)
 
 ![AutoPilot с бюджетом 2,5 млн токенов и карта исполнителей Swarm](docs/autopilot.png)
 
@@ -10,7 +12,7 @@
 
 Сборку можно свободно скачивать, устанавливать и использовать. Проверено на **Windows x64, OpenCode Desktop 2.6.7**. Плагины используют экспериментальный интерфейс Desktop 1.22. Для работы нужны OpenCode и настроенная модель с поддержкой инструментов. Node.js и npm нужны только для разработки.
 
-1. Скачайте `opencode-plugin-pack-0.1.0-windows.zip` из [Releases](https://github.com/Crazyivo/opencode-plugin-pack/releases/latest) и полностью распакуйте его. В архиве GitHub **Source code** лежат исходники для разработки.
+1. Скачайте `flightdeck-0.1.1-windows.zip` из [Releases](https://github.com/Crazyivo/flightdeck/releases/latest) и полностью распакуйте его. В архиве GitHub **Source code** лежат исходники для разработки.
 2. Дождитесь завершения текущих задач. Просмотрите [сценарий установки](windows/Plugins.ps1) и запустите `Install.bat` без прав администратора.
 3. В OpenCode откройте **Настройки → Расширения → Плагины**. Проверьте разрешения и включите нужные плагины. Сохраните распакованную папку для удаления.
 
@@ -52,6 +54,8 @@
 
 ## Обновление и удаление
 
+FlightDeck — новое название OpenCode Plugin Pack. Если у вас уже стоит версия 0.1.0, переустановка не нужна: в 0.1.1 изменились только название и оформление сборки.
+
 Дождитесь завершения задач. Запустите `Uninstall.bat` из **той же версии** распакованного выпуска. Сценарий проверяет отметки установки и содержимое файлов. Если вы меняли файлы, проверьте их вручную. При ручной установке удалите только добавленные вами папки. Для обновления установите новый выпуск после удаления старого. Настройки OpenCode и история чатов сохраняются.
 
 ## Разработка
@@ -75,8 +79,8 @@ npm run build
 
 ## English quick start
 
-Four community plugins for OpenCode Desktop: task planning and verification, parallel agents, session management and token usage. You may freely download, install and use the pack. The plugin UI is in Russian. Tested with OpenCode Desktop 2.6.7 on Windows x64.
+FlightDeck brings four community plugins to OpenCode Desktop: task planning and verification, parallel agents, session management and token usage. You may freely download, install and use FlightDeck. The plugin UI is in Russian. Tested with OpenCode Desktop 2.6.7 on Windows x64.
 
-Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/opencode-plugin-pack/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
+Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightdeck/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
 
 Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.

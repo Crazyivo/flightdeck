@@ -1,6 +1,7 @@
 @echo off
 setlocal
-choice /M "Remove the four plugins installed by this copy of OpenCode Plugin Pack"
+title FlightDeck for OpenCode - Uninstall
+choice /M "Remove the four plugins installed by FlightDeck for OpenCode"
 if errorlevel 2 exit /b 0
 if errorlevel 1 goto remove
 exit /b 1

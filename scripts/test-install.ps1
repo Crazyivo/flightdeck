@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $version = (Get-Content -LiteralPath (Join-Path $repo 'package.json') -Raw | ConvertFrom-Json).version
-$name = "opencode-plugin-pack-$version-windows"
+$name = "flightdeck-$version-windows"
 $zip = Join-Path $repo "dist\$name.zip"
 if ((Get-FileHash -LiteralPath $zip).Hash -ne ([IO.File]::ReadAllText("$zip.sha256") -split ' ')[0]) { throw 'Bad checksum' }
 $beforeConfig = $env:XDG_CONFIG_HOME

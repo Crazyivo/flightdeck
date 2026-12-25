@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $version = (Get-Content -Raw -LiteralPath (Join-Path $repo 'package.json') | ConvertFrom-Json).version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
-$name = "opencode-plugin-pack-$version-windows"
+$name = "flightdeck-$version-windows"
 $dist = Join-Path $repo 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
 $stage = Join-Path $dist ([guid]::NewGuid().ToString('N'))
