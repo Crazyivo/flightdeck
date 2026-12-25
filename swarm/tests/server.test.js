@@ -8,7 +8,7 @@ const model = { providerID: 'local', id: 'test', variant: 'xhigh' }
 const worker = { name: 'writer', role: 'Разработчик', focus: 'Список', brief: 'Измени список', files: ['list.ts'] }
 
 // Use the same registration and call boundaries as the promise plugin SDK, with no provider.
-async function setup(t) {
+async function setup(t, policy = async () => { throw Error('Accelerator unavailable') }) {
   const hooks = {}, tools = {}, sessions = new Map(), events = new EventEmitter()
   const interrupted = [], prompts = [], synthetic = [], changed = []
   const hook = (name, fn) => { hooks[name] = fn }
@@ -17,11 +17,11 @@ async function setup(t) {
   const dispose = await plugin.setup({
     location,
     agent: { list: async () => ({ data: [{ id: 'build' }, { id: 'nested', mode: 'subagent' }] }) },
-    rpc: { register: (definition, methods) => {
+    rpc: Object.assign(() => ({ policy }), { register: (definition, methods) => {
       assert.equal(definition.id, 'swarm')
       rpc = methods
       return { events: { emit: async (_, e) => changed.push(e.sessionID) } }
-    } },
+    } }),
     event: { async *subscribe({ signal }) {
       for await (const [e] of on(events, 'event', { signal })) yield e
     } },
@@ -49,7 +49,7 @@ async function setup(t) {
           s.release = resolve
           signal.addEventListener('abort', resolve, { once: true })
         })
-        s.messages.push({ id: `a${s.messages.length}`, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'ok' }] })
+        s.messages.push({ id: `a${s.messages.length}`, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: s.answer ?? 'ok' }] })
       },
       context: async ({ sessionID }) => sessions.get(sessionID).messages,
       interrupt: async ({ sessionID }) => interrupted.push(sessionID),
@@ -94,6 +94,26 @@ test('only the enabled chat gets coordinator tools; new turns reset the team', a
   assert.ok(h.context(other).tools.swarm)
   assert.deepEqual(h.interrupted, [sessionID])
   assert.deepEqual(h.prompts, [])
+})
+
+test('Accelerator policy is applied once; the independent reviewer cannot edit or approve from a prior read', async t => {
+  const calls = [], h = await setup(t, async ({ sessionID }) => {
+    calls.push(sessionID); return { mode: 'maximum', parallel: 6 }
+  })
+  const owner = await h.start()
+  const ask = () => h.call(owner, 'swarm', { action: 'review', brief: 'Review list.ts' })
+  assert.equal((await ask()).parallel, 6); await tick()
+  const sessionID = h.prompts[0].sessionID, s = h.sessions.get(sessionID)
+  assert.equal((await h.rpc.state({ sessionID: owner })).reviewerID, sessionID)
+  assert(!h.context(sessionID).tools.write); assert(s.permissions.some(p => p.action === 'edit' && p.effect === 'deny'))
+  assert.throws(() => h.hooks['execute.before']({ sessionID, tool: 'write', input: { path: 'list.ts' } }))
+  h.hooks['execute.before']({ sessionID, tool: 'read', input: { path: 'list.ts' } })
+  h.hooks['execute.after']({ sessionID, tool: 'read', status: 'completed' })
+  s.answer = 'REVIEW_OK\nVerified list.ts'; s.release()
+  assert.equal((await h.call(owner, 'swarm_wait', {})).review, 'approved')
+  await ask(); await tick(); s.release()
+  assert.equal((await h.call(owner, 'swarm_wait', {})).review, 'changes')
+  assert.deepEqual(calls, [owner]); assert.equal(h.prompts[1].sessionID, sessionID)
 })
 
 test('workers inherit model and permissions, can only edit owned files, and stop with the parent', async t => {

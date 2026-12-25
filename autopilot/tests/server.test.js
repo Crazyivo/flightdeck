@@ -152,6 +152,20 @@ test('missing Swarm status cannot certify a team that started successfully', asy
   assert.equal((await h.state()).phase, 'check')
 })
 
+test('a review as the only Swarm task still requires the board and shares the coordinator budget', async t => {
+  const h = await setup(t)
+  await h.budget('custom', 100); await h.context()
+  await h.call({ action: 'plan', plan: ['Проверить результат'] }); await h.call({ action: 'check' })
+  const observe = (tool, input) => h.hooks['execute.after']({ sessionID: 'root', agent: 'autopilot', tool, input, status: 'completed' })
+  observe('read', {}); observe('swarm', { action: 'review' })
+  const pass = () => h.call({ action: 'pass', note: 'Проверено' })
+  await assert.rejects(pass(), /состояние Swarm/)
+  h.setBoard([{ sessionID: 'r', state: 'working' }]); await assert.rejects(pass(), /swarm_wait/)
+  h.sessions.r = { ...h.sessions.root, tokens: {}, metadata: { swarmOwner: 'root' } }
+  await h.context('r'); await h.emit('session.step.ended', { sessionID: 'r', assistantMessageID: 'a', tokens: { input: 100 } })
+  assert.equal((await h.state()).team, 100); assert.deepEqual(h.stopped, [{ sessionID: 'root', resume: false }])
+})
+
 test('a late usage event cannot interrupt a newer turn, another mode or an idle session', async t => {
   for (const change of [{ time: { busy: 200 } }, { agent: 'plan' }, { time: { busy: 100, idle: 120 } }]) {
     const h = await setup(t); await h.context(); Object.assign(h.sessions.root, change)

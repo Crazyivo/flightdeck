@@ -135,7 +135,9 @@ export default {
       let run = runs.get(sessionID)
       if (!run || run.started !== session.time.busy) {
         if (run?.active) finish(run, 'interrupted')
-        run = new Run(sessionID, session.time.busy, settings, session.tokens)
+        const content = event.messages?.findLast(m => m.role === 'user')?.content ?? []
+        const request = content.filter(p => p.type === 'text').map(p => p.text).join(' ').slice(0, 4000)
+        run = new Run(sessionID, session.time.busy, settings, session.tokens, request)
         runs.set(sessionID, run)
         changed(run)
       }

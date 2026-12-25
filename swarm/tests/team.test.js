@@ -25,6 +25,40 @@ test('independent work runs together, dependencies get actual answers', async ()
   assert.equal(room.posts.length, 6)
 })
 
+test('parallel limits queue excess work and preserve dependencies and follow-up budgets', async () => {
+  for (const parallel of [1, 3, 6]) {
+    let active = 0, peak = 0
+    const room = team(async (_, p, inputs) => {
+      peak = Math.max(peak, ++active)
+      if (p.name === 'qa' && p.turns === 1) assert.deepEqual(inputs.map(i => i.text), ['a', 'h'])
+      await Promise.resolve(); active--; return p.name
+    })
+    room.parallel = parallel
+    room.add([task('qa', ['a', 'h']), ...Array.from('abcdefgh', n => task(n))])
+    await room.wait(signal, 0, true)
+    room.post('core', 'all', 'again'); await room.wait(signal, 0, true)
+    assert.equal(peak, parallel); assert.equal(room.turns, 18); assert.equal(room.followUpsLeft, 9)
+    assert(room.people.every(p => p.state === 'done'))
+  }
+})
+
+test('Maximum reserves one read-only reviewer, requires a fresh inspection, and limits retries', async () => {
+  const room = team(async (_, p) => {
+    if (p.turns !== 2) p.inspected = true
+    return ['REVIEW_FIX\nMissing case', 'REVIEW_OK\nNo fresh read', 'REVIEW_OK', 'REVIEW_OK\nChecked', 'REVIEW_OK\nAgain'][p.turns - 1]
+  })
+  room.reserveReview = true
+  assert.throws(() => room.add(Array.from('abcdefghi', n => task(n))), /Maximum/)
+  room.add(Array.from('abcdefgh', n => task(n))); assert.throws(() => room.review('cart'), /swarm_wait/)
+  await room.wait(signal, 0, true)
+  for (const verdict of ['changes', 'changes', 'changes', 'approved', 'approved']) {
+    room.review('cart'); await room.wait(signal, 0, true)
+    assert.equal(room.read().review, verdict); assert.deepEqual(room.reviewer.files, [])
+  }
+  assert.equal(room.people.length, 9); assert.equal(room.turns, 13); assert.equal(room.followUpsLeft, 14)
+  assert.throws(() => room.review('again'), /недоступно/)
+})
+
 test('reject a bad batch atomically; allow dynamic expansion up to nine', async () => {
   const room = team()
   for (const batch of [[task('a'), task('A')], [task('all')], [task('bad', ['missing'])],

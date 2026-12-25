@@ -57,6 +57,16 @@ test('editing after verification invalidates evidence', () => {
   const r = start(); plan(r); check(r); shell(r, 0); r.observe({ tool: 'patch', status: 'completed' })
   assert.throws(() => pass(r))
 })
+test('explicit tests require a fresh foreground command even without Accelerator', () => {
+  for (const source of ['user', 'plan']) {
+    const r = new Run('root', 1, budgetSettings(), {}, source === 'user' ? 'Fix the bug and run tests' : '')
+    r.advance({ action: 'plan', plan: [source === 'plan' ? 'Запустить тесты' : 'Проверить'] })
+    r.observe({ tool: 'patch', status: 'completed' })
+    check(r); r.observe({ tool: 'read', status: 'completed' })
+    assert.throws(() => pass(r), /shell/)
+    shell(r, 0); pass(r)
+  }
+})
 test('failed recheck exhausts the small repair budget', () => {
   const r = start(); plan(r); check(r); fail(r); check(r); fail(r)
   assert.equal(r.phase, 'failed'); assert.equal(r.remind(), false); assert.throws(() => check(r))

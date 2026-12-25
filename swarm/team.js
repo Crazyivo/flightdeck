@@ -70,6 +70,7 @@ export class Team {
     this.sessionID = sessionID
     this.host = host
     this.phase = 'ready'
+    this.parallel = limit.people
     this.title = ''
     this.version = this.turns = this.messages = this.seen = 0
     this.people = []
@@ -78,7 +79,8 @@ export class Team {
   }
   snapshot() {
     return { sessionID: this.sessionID, enabled: true, version: this.version, phase: this.phase, title: this.title,
-      turns: this.turns, followUpsLeft: this.followUpsLeft,
+      turns: this.turns, followUpsLeft: this.followUpsLeft, parallel: this.parallel, review: this.reviewState,
+      ...(this.reviewer?.sessionID ? { reviewerID: this.reviewer.sessionID } : {}),
       people: this.people.map(({ name, role, focus, after, files, brief, state, sessionID, activity }) =>
         ({ name, role, focus, after, files, brief, state, ...(sessionID ? { sessionID } : {}),
           ...(state === 'working' && activity ? { activity } : {}) })), posts: this.posts.slice() }
@@ -97,14 +99,34 @@ export class Team {
     this.title = string(title, 80)
     this.changed()
   }
-  add(tasks, title) {
+  add(tasks, title, review = false) {
     if (!active(this)) throw Error('Команда не запущена.')
     const members = plan(this.people, tasks, this.host.directory)
+    if (this.reserveReview && !this.reviewer && !review && this.people.length + members.length === limit.people) {
+      throw Error('Maximum: оставь одно место для итогового ревью. Объедини связанные поручения.')
+    }
     if (title) this.title = string(title, 80)
     this.phase = 'running'
     this.people.push(...members)
+    if (review) this.reviewer = members[0]
     for (const p of members) this.posts.push({ from: 'core', to: [p.name], kind: 'brief', text: p.brief })
     this.schedule()
+  }
+  get reviewState() {
+    const p = this.reviewer
+    if (p?.state !== 'done') return p?.state ?? ''
+    return p.inspected && /^REVIEW_OK\r?\n\s*\S/.test(p.result.text) ? 'approved' : 'changes'
+  }
+  review(brief) {
+    const text = 'Use read on the changed files this turn. Inspect against the criteria. Do not edit or message peers. Start your final response with REVIEW_OK on its own line only if verified, otherwise REVIEW_FIX. Follow with evidence.\n' + string(brief, 2700)
+    if (this.busy) throw Error('Сначала дождись завершения работы через swarm_wait.')
+    if (this.reviewer) {
+      if (failed(this.reviewer) || this.reviewer.turns >= limit.perMember || !this.followUpsLeft) throw Error('Ревью недоступно. Сообщи о блокировке.')
+      this.post('core', this.reviewer.name, text)
+      return
+    }
+    const name = Array.from({ length: limit.people }, (_, i) => 'review' + (i + 1)).find(id => !this.people.some(p => p.name === id))
+    this.add([{ name, role: 'Ревью', focus: 'Итоговые изменения', brief: text }], undefined, true)
   }
   // Reserve a first run for every possible assignment, even ones added later.
   // A nonempty inbox on an already started worker reserves ONE more turn.
@@ -161,12 +183,15 @@ export class Team {
   }
   schedule() {
     if (!active(this)) return
+    let free = this.parallel - this.people.filter(p => p.state === 'working').length
     for (const p of this.people) {
       if (p.state !== 'waiting') continue
       const sources = p.after.map(name => this.people.find(o => o.name === name))
       if (sources.some(failed)) { this.fail(p, 'Не поступил результат зависимого задания.'); continue }
-      if (sources.some(working)) continue
+      if (sources.some(working) || free <= 0) continue
+      free--
       p.state = 'working'
+      p.inspected = false
       this.turns++
       const inputs = p.turns++ ? [] : sources.map(o => o.result)
       inputs.push(...p.inbox.splice(0))
@@ -239,7 +264,7 @@ export class Team {
   read(after = 0) {
     const start = Math.max(0, Math.min(after, this.posts.length))
     const posts = this.posts.slice(start, start + 12)
-    return { title: this.title, phase: this.phase, busy: this.busy, cursor: start + posts.length,
+    return { title: this.title, phase: this.phase, busy: this.busy, parallel: this.parallel, review: this.reviewState, cursor: start + posts.length,
       more: start + posts.length < this.posts.length, followUpsLeft: this.followUpsLeft, messagesLeft: limit.messages - this.messages,
       members: this.people.map(({ name, role, focus, state, turns }) => ({ name, role, focus, state, turns })), posts }
   }

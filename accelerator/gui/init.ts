@@ -1,0 +1,105 @@
+import plugin from "@opencode/plugin"
+import ui from "@opencode/ui"
+import { gauge, panel } from "./view"
+import type { State } from "./view"
+
+type Target = { server: string; directory: string; sessionID: string }
+const same = (a?: Target, b?: Target) => a?.server === b?.server && a?.directory === b?.directory && a?.sessionID === b?.sessionID
+
+export default plugin.defineWindow(ctx => {
+  const Sessions = ctx.GetService("Sessions"), Composer = ctx.GetService("Composer"), Tabs = ctx.GetService("Tabs")
+  const Server = ctx.GetService("Server"), Layout = ctx.GetService("Layout"), Popover = ctx.GetService("Popover"), Toast = ctx.GetService("Toast")
+  const changed = ctx.CreateSignal(), editor = ctx.CreateEditor()
+  let current: Target | undefined, state: State | undefined, timer: TaskHandle | undefined
+  let revision = 0, saving = false, error = false, memory = false, confirming = false, dirty = false
+  function target(): Target | undefined {
+    const session = Sessions.Routed()
+    if (!Composer.Active() || session?.parentId) return
+    const server = session?.serverId || Tabs.List().find(t => t.active)?.server
+    const directory = session?.directory || Composer.Directory()
+    if (server && directory) return { server, directory, sessionID: session?.id ?? "" }
+  }
+  function route() {
+    const t = target()
+    if (same(t, current)) return
+    current = t; revision++; state = undefined
+    if (Popover.IsOpen("details")) Popover.Close()
+    saving = error = memory = confirming = dirty = false
+    editor.SetText(""); changed.Fire()
+  }
+  function schedule(delay: number) {
+    if (timer || !Popover.IsOpen("details")) return
+    timer = task.delay(delay, () => {
+      timer = undefined
+      if (Popover.IsOpen("details")) sync()
+    })
+  }
+  function sync(method = "state", fields: Record<string, string | boolean> = {}) {
+    const t = current
+    if (!t || saving || !same(t, target())) return
+    const id = ++revision
+    saving = method !== "state"; changed.Fire()
+    task.spawn(async () => {
+      try {
+        const result = await Server.RpcAsync<State & { output?: State }>("accelerator", method, { sessionID: t.sessionID, ...fields },
+          { server: t.server, directory: t.directory, timeout: 8 })
+        if (revision !== id) return
+        const data = result.json?.output ?? result.json
+        if (!result.ok || !data || data.sessionID !== t.sessionID || !data.mode) throw Error("rpc")
+        state = data; error = false
+        if (!dirty || fields.note !== undefined || fields.forget) {
+          if (editor.Text() !== data.note) editor.SetText(data.note)
+          dirty = false
+        }
+        if (data.run?.active) schedule(1)
+      } catch {
+        if (revision === id) {
+          error = true
+          if (saving) Toast.Error("Accelerator", "Сервер не подтвердил изменения.")
+        }
+      } finally {
+        if (revision === id) { saving = false; changed.Fire() }
+      }
+    })
+  }
+  function open() {
+    route()
+    if (!current) { Toast.Info("Accelerator", "Открой проект в чате."); return }
+    confirming = false
+    Popover.Toggle({ id: "details", anchorKey: "acc-open", triggerKey: "acc-open", side: "top", align: "start", gap: 7 })
+    sync()
+  }
+  editor.Changed.Connect(text => { dirty = text !== (state?.note ?? ""); confirming = false; changed.Fire() })
+  ctx.AddSlot({ id: "mode", at: "composer.toolbar", order: 2, render(view) {
+    if (Sessions.Routed()?.parentId) return null
+    const press = view.Handler(open)
+    // The host replaces the root slot key. Keep the popover anchor inside it.
+    return ui.row({ align: "center" }, [ui.frame({ key: "acc-open", role: "button", label: "Accelerator", help: "Режим, проверки и память проекта", radius: 6,
+      hover: "surface-hover", press: "surface-press", direction: "row", h: 26, px: 5, gap: 5, align: "center", focusable: true,
+      keys: ["Space", "Enter"], onKey: press, onPress: press }, [gauge(17),
+      !Layout.Narrow() && ui.text("Accelerator", { size: 12, color: "text-base", weight: "medium" }),
+    ])])
+  } })
+  ctx.AddPopover({ id: "details", title: "Accelerator", width: 378, render(view) {
+    changed.Version()
+    return panel(view, Layout.Narrow() ? 310 : 378, state, {
+      editor, saving, error, memory, confirming,
+      page: on => { memory = on; confirming = false; changed.Fire() },
+      select: mode => sync("configure", { mode }),
+      save: () => { if (editor.Text().length <= 480) sync("configure", { note: editor.Text() }) },
+      forget: () => {
+        if (confirming) sync("configure", { forget: true })
+        confirming = !confirming; changed.Fire()
+      },
+      refresh: () => sync("refresh"),
+    })
+  } })
+  ctx.AddCommand({ id: "status", title: "Accelerator: режим, проверки и память", run: open })
+  Sessions.RoutedChanged.Connect(() => task.defer(route))
+  Tabs.Changed.Connect(() => task.defer(route))
+  Composer.PickerChanged.Connect(() => task.defer(route))
+  Server.OnEvent("rpc.accelerator.changed", { allServers: true }).Connect(event => {
+    const data = event.data?.data ?? event.data
+    if (current?.server === event.serverId && (!data?.sessionID || data.sessionID === current.sessionID)) schedule(.2)
+  })
+})

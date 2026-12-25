@@ -2,7 +2,7 @@
 
 *Plan. Execute. Coordinate. Monitor.*
 
-FlightDeck объединяет четыре плагина для **OpenCode Desktop** с русским интерфейсом. Составьте план задачи, распределите работу между агентами и следите за расходом токенов прямо в чате.
+FlightDeck объединяет пять плагинов для **OpenCode Desktop** с русским интерфейсом. В чате можно выбрать режим проверки, сохранить заметку о проекте, распределить работу между агентами и следить за временем и расходом токенов.
 
 **[Последний опубликованный выпуск для Windows](https://github.com/Crazyivo/flightdeck/releases/latest)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start) · [Creators](#creators)
 
@@ -14,17 +14,35 @@ FlightDeck объединяет четыре плагина для **OpenCode De
 
 Сборку можно свободно скачивать, устанавливать и использовать. Проверено на **Windows x64, OpenCode Desktop 2.6.7**. Плагины используют экспериментальный интерфейс Desktop 1.22. Для работы нужны OpenCode и настроенная модель с поддержкой инструментов. Node.js и npm нужны только для разработки.
 
-1. Полностью распакуйте `flightdeck-0.1.2-windows.zip`. Сверьте номер версии, если скачиваете архив из [Releases](https://github.com/Crazyivo/flightdeck/releases/latest). В архиве GitHub **Source code** лежат исходники для разработки.
+1. Полностью распакуйте `flightdeck-0.2.0-windows.zip`. Сверьте номер версии, если скачиваете архив из [Releases](https://github.com/Crazyivo/flightdeck/releases/latest). В архиве GitHub **Source code** лежат исходники для разработки.
 2. Дождитесь завершения текущих задач. Просмотрите [сценарий установки](windows/Plugins.ps1) и запустите `Install.bat` без прав администратора.
 3. В OpenCode откройте **Настройки → Расширения → Плагины**. Проверьте разрешения и включите нужные плагины. Сохраните распакованную папку для удаления.
 
 Установщик работает локально. Он не изменяет `opencode.json`, раскладку, модели и аккаунты. Если в профиле уже есть одноимённые папки с другим содержимым, установка остановится до копирования.
 
-**Установка вручную.** Если Windows блокирует сценарий или нужен один плагин, скопируйте выбранные папки из `plugins` распакованного выпуска в `%USERPROFILE%\.config\opencode\plugins`. При заданном `XDG_CONFIG_HOME` путь — `%XDG_CONFIG_HOME%\opencode\plugins`. Проверьте, что в этом каталоге лежат сами папки `autopilot`, `swarm`, `mission-control`, `token-meter`, без дополнительного уровня `plugins`. Настройки безопасности Windows менять не нужно.
+**Установка вручную.** Если Windows блокирует сценарий или нужен один плагин, скопируйте выбранные папки из `plugins` распакованного выпуска в `%USERPROFILE%\.config\opencode\plugins`. При заданном `XDG_CONFIG_HOME` путь — `%XDG_CONFIG_HOME%\opencode\plugins`. Проверьте, что в этом каталоге лежат сами папки `accelerator`, `autopilot`, `swarm`, `mission-control`, `token-meter`, без дополнительного уровня `plugins`. Настройки безопасности Windows менять не нужно.
 
 ## Как пользоваться
 
-### AutoPilot · 0.1.2
+### Accelerator · 0.1.0
+
+Нажмите **Accelerator** рядом с выбором модели. Режим сохраняется для папки проекта и применяется со следующей задачи в **Build** или **AutoPilot**. Включать Swarm для работы Accelerator необязательно.
+
+- **Fast**: одна основная проверка после изменения кода, до одного активного исполнителя Swarm.
+- **Balanced** (по умолчанию): тесты, проверка типов и сборка, если доступны. До трёх исполнителей одновременно.
+- **Maximum**: дополнительно линтер. Если включён Swarm, до шести исполнителей одновременно, одно из девяти мест зарезервировано для итогового ревью без права редактирования. Ревью расходует токены текущей модели и входит в общие лимиты.
+
+В начале задачи Accelerator выбирает по запросу до 3, 6 или 10 подходящих путей. Индекс содержит до 5 000 путей на глубине до 8 каталогов, учитывает простые правила `.gitignore` и пропускает скрытые файлы, зависимости, ссылки и вложенные репозитории. Индекс общий для чатов одной папки. Если были правки или прошло 30 секунд, при следующей задаче он обновится. Кнопка обновления перечитывает структуру проекта с проверкой текущих разрешений. При ограничениях на чтение или поиск индекс может быть недоступен.
+
+**Память** позволяет оставить заметку о решениях проекта (до 480 символов). После успешной перепроверки сохраняются до шести путей к файлам, изменённым после сбоя, и известные команды проверки. Очистка памяти удаляет эти данные из хранилища плагина. История уже отправленных запросов сохраняется.
+
+**Проверки.** Accelerator распознаёт стандартные скрипты `test`, `typecheck` / `type-check`, `build`, `lint` в корневом `package.json`, а также ряд команд Python, Go, Rust, Node.js и .NET. Модель запускает команды штатным инструментом `shell`. Для зачёта нужна отдельная команда в корне проекта с кодом выхода 0 в переднем плане. Цепочки команд, дополнительные флаги и нестандартные скрипты могут не распознаться. Проверяйте, что сами скрипты действительно проверяют нужное поведение.
+
+В **Build** панель показывает результаты и пропущенные проверки. В **AutoPilot** Accelerator блокирует «Проверено», если обязательная команда не прошла или нет требуемого одобрения Swarm. Для ревью нужно прочитать файл в текущем запуске и вернуть положительное заключение с пояснением. Если известны пути изменённых исходников, ревьюер должен прочитать хотя бы один из них. После `edit`, `write` или применения патча нужны новые результаты. Изменения через сторонние инструменты и произвольные команды оболочки могут остаться незамеченными. Если проверка запрещена или недоступна, агент должен сообщить о блокировке.
+
+**Время** относится к последней задаче чата с момента запуска сервера. Отдельно показаны интервалы работы модели координатора, инструментов, ожидания `swarm_wait` и исправлений от сбоя до успешного повтора. Интервалы могут пересекаться. Реальное ускорение зависит от проекта, модели и выбранных проверок.
+
+### AutoPilot · 0.1.3
 
 Выберите **Autopilot** в меню **Build / Plan**. Опишите цель и критерии приёмки. Например: «Найди причину сбоя теста корзины, исправь её и запусти тесты ещё раз». Над полем ввода появится строка с этапом работы и расходом. Нажмите на неё, чтобы увидеть план и изменить бюджет.
 
@@ -34,7 +52,7 @@ FlightDeck объединяет четыре плагина для **OpenCode De
 
 Выбор сохраняется для проекта и действует со следующей задачи. Счётчик включает координатора, команду Swarm, рассуждения и кэш. Расход становится известен после ответа модели, поэтому итог может превысить лимит. Это ограничение работы агента, а не гарантия суммы счёта. Проверяйте результат и изменения в файлах перед их использованием.
 
-### Swarm · 0.1.2
+### Swarm · 0.2.0
 
 Включите переключатель **Swarm** в чате. Для независимых частей задачи координатор может привлечь до девяти исполнителей на модели текущего чата. На карте видны роли и связи, на доске — сообщения. Каждый исполнитель расходует дополнительные токены. Поручения и сообщения на доске видны команде.
 
@@ -54,13 +72,14 @@ FlightDeck объединяет четыре плагина для **OpenCode De
 
 ## Доступ и данные
 
-- AutoPilot и Swarm используют серверные модули и `server-rpc`. AutoPilot наследует правила Build. Плагины могут инициировать работу модели и инструментов в пределах разрешений OpenCode.
+- Accelerator, AutoPilot и Swarm используют серверные модули и `server-rpc`. AutoPilot наследует правила Build. Плагины могут инициировать работу модели и инструментов в пределах разрешений OpenCode.
+- Accelerator работает на сервере OpenCode, читает имена файлов, `.gitignore` и корневой `package.json`. Индекс остаётся в памяти сервера. Заметка и выбранные относительные пути попадают в контекст модели и исполнителей. Не добавляйте в заметку секреты. Отдельный ключ API не требуется.
 - Mission Control запрашивает `server-write` для остановки сессии. Token Meter читает статистику и данные шагов через OpenCode.
 - Подписки и ключи в комплект не входят. Запросы и контекст обрабатывает выбранный вами провайдер. Не передавайте агентам секреты и проверяйте запросы разрешений.
 
 ## Обновление и удаление
 
-Исправления Swarm входят в 0.1.2. Если в версии 0.1.0 или 0.1.1 уже появился лимит повторных обращений, сохраните проект и попросите координатора проверить существующие файлы, закончить оставшиеся задачи и запустить тесты без новых исполнителей. Обновление само по себе не возобновляет прерванное задание.
+При переходе с 0.1.x обновите AutoPilot и Swarm вместе с Accelerator, чтобы работали общие проверки и ограничения параллелизма. Обновление само по себе не возобновляет прерванное задание.
 
 Дождитесь завершения задач. Запустите `Uninstall.bat` из **той же версии** распакованного выпуска. Сценарий проверяет отметки установки и содержимое файлов. Если вы меняли файлы, проверьте их вручную. При ручной установке удалите только добавленные вами папки. Для обновления установите новый выпуск после удаления старого. Настройки OpenCode и история чатов сохраняются.
 
@@ -71,6 +90,7 @@ FlightDeck объединяет четыре плагина для **OpenCode De
 ```sh
 npm ci --ignore-scripts
 npm test
+npm run typecheck
 npm run build
 ```
 
@@ -85,13 +105,13 @@ npm run build
 
 ## English quick start
 
-FlightDeck brings four community plugins to OpenCode Desktop: task planning and verification, parallel agents, session management and token usage. You may freely download, install and use FlightDeck. The plugin UI is in Russian. Tested with OpenCode Desktop 2.6.7 on Windows x64.
+FlightDeck brings five community plugins to OpenCode Desktop: project indexing and memory, task planning and verification, parallel agents, session management and token usage. You may freely download, install and use FlightDeck. The plugin UI is in Russian. Tested with OpenCode Desktop 2.6.7 on Windows x64.
 
 [FlightDeck Vector](https://github.com/Crazyivo/flightdeck-vector) is a separate download for searching public sources and reading documentation in OpenCode Desktop or an MCP client.
 
 Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightdeck/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
 
-Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
+Open **Accelerator** beside the model selector to choose Fast, Balanced (default) or Maximum. Project notes and suggested file paths are included in model context. Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers and the Maximum reviewer use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
 
 ## Creators
 

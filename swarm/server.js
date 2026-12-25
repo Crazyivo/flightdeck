@@ -8,8 +8,8 @@ const task = object({ name: str, role: str, focus: str, brief: str, after: list(
 const cursor = { type: 'integer', minimum: 0 }
 const tools = {
   swarm: {
-    description: 'Coordinate this team. action add: title and tasks[] with unique lowercase Latin name, role, focus, self-contained brief, optional after[] (names required first) and files[] (exclusive project-relative paths, otherwise read only). Add more later if necessary. title: rename this task. kill: name. status: current work.',
-    input: object({ action: { type: 'string', enum: ['add', 'kill', 'status', 'title'] }, title: str, tasks: list(task), name: str }, ['action']),
+    description: 'Coordinate this team. action add: title and tasks[] with unique lowercase Latin name, role, focus, self-contained brief, optional after[] (names required first) and files[] (exclusive project-relative paths, otherwise read only). review: supply brief with files and criteria for an independent read-only review after all edits; uses one worker slot, reuses that worker for rechecks. title: rename this task. kill: name. status: current work.',
+    input: object({ action: { type: 'string', enum: ['add', 'review', 'kill', 'status', 'title'] }, title: str, tasks: list(task), name: str, brief: str }, ['action']),
   },
   post_message: {
     description: 'Send one request to @name, @role:role or @core. Use wake=false for information only. Worker @all broadcasts are always board-only. Coordinator @all requests can restart the whole team. If deferred, the coordinator must handle it without resending.',
@@ -65,6 +65,7 @@ export default {
   async setup(ctx) {
     const rooms = new Map(), workers = new Map(), controller = new AbortController()
     const directory = ctx.location.directory
+    const accelerator = ctx.rpc({ id: 'accelerator', methods: { policy: rpcMethod(object({ sessionID: str })) }, events: {} })
     let rpc
     const notify = sessionID => { void rpc.events.emit('changed', { sessionID }).catch(() => {}) }
     const interrupt = sessionID => ctx.session.interrupt({ sessionID, resume: false })
@@ -160,7 +161,14 @@ export default {
           if (!active(room) || (worker && (worker.p.state !== 'working' || !readable.includes(name)))) throw Error('Swarm выключен или задание завершено.')
           signal.throwIfAborted()
           if (name === 'swarm') {
+            if (!room.people.length && ['add', 'review'].includes(input.action)) {
+              const policy = await accelerator.policy({ sessionID }).catch(() => null)
+              signal.throwIfAborted()
+              if (Number.isInteger(policy?.parallel) && policy.parallel > 0 && policy.parallel <= 9) room.parallel = policy.parallel
+              room.reserveReview = policy?.mode === 'maximum' && ['build', 'autopilot'].includes(room.agent)
+            }
             if (input.action === 'add') room.add(input.tasks, input.title)
+            if (input.action === 'review') room.review(input.brief)
             if (input.action === 'kill') room.kill(input.name)
             if (input.action === 'title') room.rename(input.title)
           }
@@ -208,9 +216,11 @@ export default {
       w.p.activity = activity[tool] ?? 'Вносит изменения'
       w.room.changed()
     })
-    await ctx.tool.hook('execute.after', ({ sessionID }) => {
+    await ctx.tool.hook('execute.after', ({ sessionID, tool, status }) => {
       const w = workers.get(sessionID)
-      if (!w?.p.activity) return
+      if (!w || w.p.state !== 'working') return
+      if (tool === 'read' && status === 'completed') w.p.inspected = true
+      if (!w.p.activity) return
       w.p.activity = ''
       w.room.changed()
     })

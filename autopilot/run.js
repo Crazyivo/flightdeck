@@ -30,8 +30,9 @@ const labels = {
 }
 const final = new Set(['passed', 'blocked', 'failed', 'limit', 'stopped', 'error', 'incomplete'])
 const edits = new Set(['patch', 'apply_patch', 'write', 'edit'])
+const needsTests = /\b(?:run|rerun|execute) (?:the |all )?(?:unit |integration )?tests?\b|\b(?:npm|bun|pnpm|yarn|go|cargo|dotnet) (?:run )?test\b|\bpytest\b|\bnode --test\b|(?:запуст|прогон|прогна|прогони|проверь|выполни)[^.!?\n]{0,36}тест/i
 export class Run {
-  constructor(sessionID, started, { preset, budgets }, initial) {
+  constructor(sessionID, started, { preset, budgets }, initial, request = '') {
     this.sessionID = sessionID
     this.started = started
     this.preset = preset
@@ -47,6 +48,7 @@ export class Run {
     this.accounts = new Map([[sessionID, { base: total(initial), steps: 0, counted: 0 }]])
     this.receipts = new Set()
     this.checks = new Set()
+    this.needsTests = needsTests.test(request)
     this.failedCheck = false
   }
   get final() { return final.has(this.phase) }
@@ -75,7 +77,7 @@ export class Run {
       if (edits.has(tool)) this.checks.clear()
       return
     }
-    if (tool === 'swarm' && input?.action === 'add' && status === 'completed') this.hasTeam = true
+    if (tool === 'swarm' && ['add', 'review'].includes(input?.action) && status === 'completed') this.hasTeam = true
     if (tool === 'question' || status === 'error') this.paused = true
     if (this.phase !== 'check') return
     if (edits.has(tool) || tool === 'post_message' || (tool === 'swarm' && input?.action === 'add')) {
@@ -96,6 +98,7 @@ export class Run {
       if (this.phase !== 'plan' || !Array.isArray(plan) || plan.length < 1 || plan.length > 6 ||
           plan.some(s => typeof s !== 'string' || !s.trim() || s.length > 120)) throw Error('Нужен один план из 1–6 коротких пунктов.')
       this.plan = plan.map(s => s.trim())
+      this.needsTests ||= this.plan.some(s => needsTests.test(s))
       this.phase = 'work'
     } else if (action === 'blocked' && detail) this.phase = 'blocked'
     else if (action === 'check' && ['work', 'fix'].includes(this.phase)) {
@@ -105,6 +108,7 @@ export class Run {
     } else if (action === 'pass' && this.phase === 'check' && detail) {
       if (this.failedCheck) throw Error('Есть неуспешная проверка. Вызови fail с причиной.')
       if (!this.checks.size) throw Error('После check нужна проверка инструментом. Если она невозможна, вызови blocked.')
+      if (this.needsTests && !this.checks.has('shell')) throw Error('Запуск тестов требует успешной команды shell после check. Если он невозможен, вызови blocked.')
       this.phase = 'passed'
     } else if (action === 'fail' && this.phase === 'check' && detail) {
       if (this.fixes >= this.limit.fixes) this.phase = 'failed'
