@@ -203,9 +203,10 @@ export class Task {
         if (ok && this.failed.size && this.repairs.size < 20) this.repairs.add(f)
       }
       this.update(this.checks)
-      const refresh = !names.length || names.some(({ file }) => manifest.test(file) || file.endsWith('/.gitignore'))
+      const ignore = !names.length || names.some(({ file }) => /(?:^|\/)\.gitignore$/i.test(file))
+      const refresh = ignore || names.some(({ file }) => manifest.test(file))
       const edited = ok && !refresh && names.every(n => !n.removed) ? names.map(n => n.file) : undefined
-      return { refresh, edited }
+      return { refresh, edited, ignore }
     }
     if (e.sessionID !== this.sessionID) {
       if (ok && e.tool === 'read' && !e.result?.metadata?.directory && e.result?.metadata?.type !== 'directory' &&

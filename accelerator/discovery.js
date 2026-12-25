@@ -9,6 +9,7 @@ export class Discovery {
   #matches = 0
   #searches = 0
   #first
+  #final
 
   constructor(directory, started) {
     this.directory = directory
@@ -24,6 +25,7 @@ export class Discovery {
   has(file) { return this.#opened.has(this.key(file)) }
 
   offer(files) {
+    if (this.#final) return
     for (const file of files) {
       const key = this.key(file)
       if (key && !this.#opened.has(key)) this.#offered.add(key)
@@ -31,6 +33,7 @@ export class Discovery {
   }
 
   observe({ tool, status, input, result }, now) {
+    if (this.#final) return
     if (tool === 'glob' || tool === 'grep') this.#searches++
     if (tool !== 'read' || status !== 'completed' || result?.isError || result?.error ||
         result?.metadata?.directory || result?.metadata?.type === 'directory') return
@@ -41,7 +44,16 @@ export class Discovery {
     if (this.#offered.has(key)) this.#matches++
   }
 
+  // The panel keeps the last turn of up to 64 chats. Once a turn ends it
+  // needs only the counts, not every path visited during that turn.
+  close() {
+    this.#final ??= this.snapshot()
+    this.#opened.clear()
+    this.#offered.clear()
+  }
+
   snapshot() {
+    if (this.#final) return { ...this.#final }
     return {
       reads: this.#opened.size, searches: this.#searches,
       hintCount: this.#offered.size, hintHits: this.#matches,

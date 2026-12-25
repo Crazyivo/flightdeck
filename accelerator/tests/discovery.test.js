@@ -42,3 +42,13 @@ test('task snapshots exclude worker reads, omitted hints and duplicate callbacks
   assert.equal(snapshot.hintCount, 1); assert.equal(snapshot.hintHits, 1)
   assert(!snapshot.complete)
 })
+
+test('closing releases paths but keeps all panel metrics and ignores late events', () => {
+  const d = new Discovery(directory, 10)
+  d.offer(['src/cart.ts']); d.observe(read('src/cart.ts'), 26)
+  const metrics = d.snapshot()
+  d.close(); d.close()
+  assert(!d.has('src/cart.ts'))
+  d.offer(['src/other.ts']); d.observe(read('src/other.ts'), 30); d.observe({ tool: 'grep' }, 31)
+  assert.deepEqual(d.snapshot(), metrics)
+})

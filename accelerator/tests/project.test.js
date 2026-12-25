@@ -46,6 +46,37 @@ test('only known script names are suggested, never command bodies', async t => {
   assert.equal(broken.partial, true); assert.deepEqual(broken.checks, {})
 })
 
+test('root-only mode detects runners without visiting descendants or reading child ignore files', async t => {
+  const dir = await fixture(t, {
+    'package.json': JSON.stringify({ scripts: { build: 'builder' } }), 'pnpm-lock.yaml': '', 'pyproject.toml': '',
+    'tests/test_cart.py': '', 'src/.gitignore': 'x'.repeat(180), 'src/cart.js': '', 'deep/nested/model.py': '',
+  })
+  const shallow = new Project(dir, undefined, { rootOnly: true })
+  const a = await shallow.get(), b = await scan(dir)
+  assert.deepEqual(a, { files: ['package.json', 'pyproject.toml'], partial: false,
+    checks: { build: 'pnpm run build', test: 'python -m pytest' } })
+  assert(b.partial); assert(b.files.includes('deep/nested/model.py')); assert.deepEqual(a.checks, b.checks)
+  await writeFile(path.join(dir, '.gitignore'), '/package.json\ntests/\n')
+  shallow.invalidate()
+  assert.deepEqual(await shallow.get(), { files: ['pyproject.toml'], checks: {}, partial: false })
+})
+
+test('a refreshed manifest reuses the path index only for identical sorted paths', async t => {
+  const dir = await fixture(t, { 'cart.js': '', 'package.json': '{}' }), p = new Project(dir)
+  const original = await p.get()
+  assert.deepEqual(suggest(original.files, 'корзина', [], 3), ['cart.js'])
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'runner' } }))
+  p.invalidate()
+  const updated = await p.get()
+  assert.equal(updated.files, original.files); assert.notEqual(updated, original)
+  assert.deepEqual(updated.checks, { test: 'npm test' })
+  await writeFile(path.join(dir, '.gitignore'), 'cart.js\n')
+  await writeFile(path.join(dir, 'tax.js'), ''); p.invalidate()
+  const next = await p.get()
+  assert.equal(next.files.length, original.files.length); assert.notEqual(next.files, original.files)
+  assert.deepEqual(suggest(next.files, 'корзина', [], 3), [])
+})
+
 test('concurrent chats share a snapshot; invalidation refreshes files and commands', async t => {
   const dir = await fixture(t, { 'main.go': '' }), project = new Project(dir)
   const a = await Promise.all(Array.from({ length: 8 }, () => project.get()))
@@ -103,6 +134,15 @@ test('literal ignore rules handle escaped spaces, leading punctuation and nested
   assert.deepEqual(await scan(dir), { files: ['src/shop/cart.js'], checks: {}, partial: false })
 })
 
+test('extension rules preserve root anchoring and scope in nested ignore files', async t => {
+  const dir = await fixture(t, {
+    '.gitignore': '*.local.js\n**/*.tmp.ts\n/*.root.ts\n', 'src/.gitignore': '*.dev.ts\n',
+    'a.local.js': '', 'a.tmp.ts': '', 'a.root.ts': '', 'src/a.local.js': '', 'src/a.tmp.ts': '',
+    'src/a.root.ts': '', 'src/sub/b.dev.ts': '', 'test/a.dev.ts': '', 'test/local.js': '',
+  })
+  assert.deepEqual((await scan(dir)).files, ['src/a.root.ts', 'test/a.dev.ts', 'test/local.js'])
+})
+
 test('continuous invalidation bounds the rescan and leaves no stale suggestions', async t => {
   const dir = await fixture(t, { 'cart.js': '' })
   const project = new Project(dir), get = project.get.bind(project)
@@ -150,6 +190,23 @@ test('a basename limits matches to that name and uses surrounding terms before r
   assert.deepEqual(suggest(files, 'Inspect `cart.js` in checkout', [old], 6), [cart])
   assert.deepEqual(suggest(files, 'cart.js', [old], 1), [old])
   assert.deepEqual(suggest(files, 'cart.js', [old], 0), [])
+})
+
+test('filename and topic indexes can be populated in either order without changing results', () => {
+  assert.deepEqual(suggest(['@src/login.ts', 'src/login.ts'], '@src/login.ts', [], 3), ['@src/login.ts'])
+  assert.deepEqual(suggest(['@login.ts', 'login.ts'], '@login.ts', [], 3), ['@login.ts'])
+  const prompts = [
+    ['Проверь run.js в AutoPilot', ['autopilot/run.js']], ['@src/cart.ts', ['src/cart.ts']],
+    ['cart.ts', ['src/cart.ts']], ['Исправь корзину', ['src/cart.ts']],
+    ['`src/cart.ts` и `autopilot/run.js`', ['src/cart.ts', 'autopilot/run.js']],
+    ['прочти @run.js в Accelerator', ['accelerator/run.js']], ['@missing.ts', []],
+  ]
+  for (const order of [prompts, prompts.toReversed()]) {
+    const files = ['accelerator/run.js', 'autopilot/run.js', 'src/cart.ts', 'secrets/cart.ts', 'src/tax.ts']
+    for (const [text, expected] of order) {
+      assert.deepEqual(suggest(files, text, [], 6).sort(), [...expected].sort(), text)
+    }
+  }
 })
 
 test('match complete topics across Russian inflections, camelCase, acronyms and separators', () => {

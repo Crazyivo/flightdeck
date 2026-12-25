@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventEmitter, on } from 'node:events'
@@ -122,6 +122,89 @@ test('concurrent contexts share preparation; each worker stops receiving paths a
   assert.match(await h.context(), /cart\.js/); assert.equal((await h.state()).run.reads, 0)
   await h.tool('read', { path: 'cart.js' }); assert.doesNotMatch(await h.context(), /cart\.js/)
   assert.equal((await h.state()).run.hintHits, 1)
+})
+
+test('simultaneous chats with different path settings request only the necessary scope and share no listings', async t => {
+  const h = await setup(t)
+  await mkdir(path.join(h.dir, 'src')); await writeFile(path.join(h.dir, 'src', 'login.ts'), '')
+  await h.configure({ suggestions: false, note: 'Use the existing components' })
+  const quiet = await h.context('root', 'Fix login')
+  assert.match(quiet, /existing components/); assert.doesNotMatch(quiet, /login\.ts/)
+  assert.deepEqual(h.calls[0].resources, [path.join(h.dir, '*')])
+  assert.deepEqual(h.calls[1].resources, ['package.json', '.gitignore'].map(f => path.join(h.dir, f)))
+  assert.equal((await h.state()).count, 2)
+  await h.configure({ suggestions: true })
+  h.sessions.other = { ...h.sessions.root }
+  assert.match(await h.context('other', 'Fix login'), /src\/login\.ts/)
+  assert.equal((await h.state('other')).count, 3); assert.equal((await h.state()).count, 2)
+  assert.deepEqual(h.calls[2].resources, [path.join(h.dir, '**', '*')])
+  await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { typecheck: 'types' } }))
+  await h.tool('edit', { path: 'package.json' })
+  assert.deepEqual((await h.state()).commands, ['npm run typecheck'])
+  assert.deepEqual(h.calls.at(-2).resources, [path.join(h.dir, '*')])
+  h.sessions.other.time = { busy: 200 }; await h.context('other', 'Fix login')
+  assert.deepEqual((await h.state('other')).commands, ['npm run typecheck'])
+  assert.equal((await h.state('other')).count, 3)
+})
+
+test('worker hints track changed assignments, files and permissions without notifying on each read', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w' }] } })
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  await writeFile(path.join(h.dir, 'login.js'), '')
+  await h.context()
+  const n = h.changed.length
+  assert.match(await h.context('w'), /cart\.js/)
+  assert.match(await h.context('w'), /cart\.js/)
+  await h.tool('read', { path: 'cart.js' }, 0, 'w')
+  assert.doesNotMatch(await h.context('w'), /cart\.js/)
+  assert.match(await h.context('w', 'Fix login'), /login\.js/)
+  assert.equal(h.changed.length, n)
+  await writeFile(path.join(h.dir, '.gitignore'), 'login.js')
+  await h.tool('edit', { path: '.gitignore' }, 0, 'w')
+  assert(h.changed.length > n)
+  assert.doesNotMatch(await h.context('w', 'Fix login'), /login\.js/)
+  h.sessions.w.permissions = [{ action: 'read', resource: '*', effect: 'deny' }]
+  assert.doesNotMatch(await h.context('w', 'Read package'), /package\.json/)
+})
+
+test('a root-only chat can hide a path previously suggested in another chat and its Swarm', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w' }] } })
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  h.sessions.quiet = { ...h.sessions.root }
+  await mkdir(path.join(h.dir, 'src')); await writeFile(path.join(h.dir, 'src', 'login.ts'), '')
+  for (const id of ['root', 'w']) assert.match(await h.context(id, 'Fix login'), /src\/login\.ts/)
+  await h.configure({ suggestions: false })
+  await h.context('quiet')
+  await writeFile(path.join(h.dir, 'src', '.gitignore'), 'login.ts')
+  await h.tool('edit', { path: 'src/.gitignore' }, 0, 'quiet')
+  assert.deepEqual((await h.state()).run.hints, [])
+  for (const id of ['root', 'w']) assert.doesNotMatch(await h.context(id, 'Fix login'), /login\.ts/)
+  await h.api.refresh({ sessionID: 'root' })
+  assert.doesNotMatch(await h.context('w', 'Fix login'), /login\.ts/)
+  assert.deepEqual((await h.state()).commands, ['npm test'])
+})
+
+test('refreshing one chat drops newly hidden suggestions in other chats, keeping unrelated files', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w' }] } })
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  h.sessions.other = { ...h.sessions.root }
+  await mkdir(path.join(h.dir, 'store'))
+  for (const file of ['login.ts', 'tax.ts']) await writeFile(path.join(h.dir, 'store', file), '')
+  const prompt = id => h.context(id, 'Compare login.ts and tax.ts')
+  for (const id of ['root', 'other', 'w']) assert.match(await prompt(id), /store\/login\.ts/)
+  await writeFile(path.join(h.dir, '.gitignore'), 'store/login.ts')
+  const before = h.changed.length
+  await h.api.refresh({ sessionID: 'other' })
+  assert(h.changed.slice(before).some(e => e.sessionID === 'root'))
+  for (const id of ['root', 'other', 'w']) {
+    const next = await prompt(id)
+    assert.doesNotMatch(next, /login\.ts/); assert.match(next, /store\/tax\.ts/)
+  }
+  assert.deepEqual((await h.state()).run.hints, ['store/tax.ts'])
+  await rm(path.join(h.dir, 'store', 'tax.ts'))
+  await h.api.refresh({ sessionID: 'other' })
+  assert.deepEqual((await h.state()).run.hints, [])
+  assert.doesNotMatch(await prompt('w'), /tax\.ts/)
 })
 
 test('Build avoids repeating an exact user command, but still reports real failures', async t => {

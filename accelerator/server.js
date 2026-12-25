@@ -21,7 +21,15 @@ const closed = ['session.deleted', 'session.moved', 'session.archived']
 
 function question(messages) {
   const input = messages?.findLast(m => m.role === 'user')?.content
-  return Array.isArray(input) ? input.filter(p => p.type === 'text').map(p => p.text).join(' ').slice(0, 4000) : ''
+  if (!Array.isArray(input)) return ''
+  let text = ''
+  for (const part of input) {
+    if (part.type !== 'text' || typeof part.text !== 'string') continue
+    if (text) text += ' '
+    text += part.text.slice(0, 4000 - text.length)
+    if (text.length >= 4000) break
+  }
+  return text
 }
 
 const empty = { files: [], checks: {}, partial: true }
@@ -72,6 +80,10 @@ export default {
   async setup(ctx) {
     const directory = ctx.location.directory, key = 'project:' + normalize(directory)
     const controller = new AbortController(), project = new Project(directory, controller.signal)
+    // Two chats may have different settings pinned for the duration of a turn.
+    // A root-only listing must never populate the recursive path cache or vice versa.
+    const root = new Project(directory, controller.signal, { rootOnly: true })
+    const indexFor = run => run.suggestions ? project : root
     const runs = new Map(), links = new Map(), starts = new Map(), swarm = ctx.rpc(team)
     let writing = Promise.resolve(), storageError = false, monitoring = true
     const saved = await ctx.storage.get(key).catch(() => { storageError = true })
@@ -95,14 +107,17 @@ export default {
       const agents = await ctx.agent.list().catch(() => null)
       return !!agents?.data.find(a => a.id === current.agent)?.permissions?.every(unrestricted)
     }
-    async function allowed(sessionID, current, latest) {
+    async function allowed(run, current, latest) {
       if (current?.metadata?.swarmOwner || !await readable(current) || !latest()) return false
       // Indexing is optional. Denied access disables it for the turn without
       // failing a user's unrelated question or attempting the denied action again.
       try {
-        await ctx.permission.assert({ sessionID, agent: current.agent, action: 'glob', resources: [path.join(directory, '**', '*')] })
+        const { sessionID, suggestions } = run
+        const resources = ['package.json', '.gitignore']
+        if (suggestions) resources.push('**/.gitignore')
+        await ctx.permission.assert({ sessionID, agent: current.agent, action: 'glob', resources: [path.join(directory, suggestions ? '**/*' : '*')] })
         if (!latest()) return false
-        await ctx.permission.assert({ sessionID, agent: current.agent, action: 'read', resources: ['package.json', '.gitignore', '**/.gitignore'].map(f => path.join(directory, f)) })
+        await ctx.permission.assert({ sessionID, agent: current.agent, action: 'read', resources: resources.map(f => path.join(directory, f)) })
         return true
       } catch { return false }
     }
@@ -123,7 +138,7 @@ export default {
     async function state({ sessionID }) {
       const run = runs.get(sessionID)
       // A passive UI update must not trigger disk access using an old turn's permissions.
-      const index = run?.indexing ? project.snapshot ?? empty : empty
+      const index = run?.indexing ? indexFor(run).snapshot ?? empty : empty
       const repairs = memory.repairs.filter(f => index.files.includes(f))
       const saved = run && !run.indexing ? { mode: memory.mode, suggestions: memory.suggestions, note: '', runners: [] } : memory
       return { sessionID, ...saved, repairs, count: index.files.length, partial: index.partial,
@@ -135,22 +150,39 @@ export default {
       run.indexing = false
       run.hints = []
     }
-    async function refreshIndex(run, initial, query) {
+    // A manual or timed refresh can discover an external removal or ignore
+    // change. Retire those suggestions in every panel sharing this index.
+    function pruneHints(files, current) {
+      let remaining
+      for (const other of runs.values()) {
+        if (!other.hints.length) continue
+        remaining ??= new Set(files)
+        const hints = other.hints.filter(file => remaining.has(file))
+        if (hints.length === other.hints.length) continue
+        other.hints = hints
+        if (other !== current) notify(other.sessionID)
+      }
+    }
+    async function refreshIndex(run, { initial, query, force = false } = {}) {
       const { sessionID, ended } = run, request = Symbol()
       run.refreshing = request
       const latest = () => runs.get(sessionID) === run && run.refreshing === request && run.ended === ended
       try {
         const current = initial ?? await ctx.session.get({ sessionID })
         if (!latest()) return
-        const canRead = current?.agent === run.agent && await allowed(sessionID, current, latest)
+        const canRead = current?.agent === run.agent && await allowed(run, current, latest)
         if (!latest()) return
         if (!canRead) { revoke(run); return }
-        if (!initial) project.invalidate()
-        const index = await project.get()
+        const source = indexFor(run), previous = source.snapshot?.files
+        // Tool edits already invalidated both scopes. Don't restart a scan
+        // another chat began after that edit while permissions were pending.
+        if (force) source.invalidate()
+        const index = await source.get()
+        if (source === project && source.snapshot === index && index.files !== previous) pruneHints(index.files, run)
         if (!latest()) return
+        if (source.snapshot !== index) { revoke(run); return }
         run.indexing = true
-        run.hints = initial && run.suggestions ? suggest(index.files, query, memory.repairs, modes[run.mode].hints)
-          : run.hints.filter(f => index.files.includes(f))
+        if (initial && run.suggestions) run.hints = suggest(index.files, query, memory.repairs, modes[run.mode].hints)
         if (!run.ended) run.update(checks(index))
       } catch (error) {
         if (latest()) { revoke(run); notify(sessionID) }
@@ -163,7 +195,7 @@ export default {
       state, policy,
       async refresh(input) {
         const run = runs.get(input.sessionID)
-        if (run) await refreshIndex(run)
+        if (run) await refreshIndex(run, { force: true })
         return state(input)
       },
       async configure(input) {
@@ -199,13 +231,15 @@ export default {
       run.outcome = outcome
       unlink(run)
       if (run.indexing && outcome === 'succeeded' && run.complete) {
-        const files = [...run.repairs].filter(f => project.snapshot?.files.includes(f))
+        const files = [...run.repairs].filter(f => indexFor(run).snapshot?.files.includes(f))
         const runners = [...run.passed].map(k => run.command(k)).filter(cmd => checkName(cmd, {}))
         if (files.length || runners.some(cmd => !memory.runners.includes(cmd))) void persist(old => ({ ...old,
           repairs: [...new Set([...files, ...old.repairs])].slice(0, 6), runners: [...new Set([...runners, ...old.runners])].slice(0, 4) }))
           .then(() => notify(''), () => notify(''))
       }
       run.calls.clear()
+      run.discovery.close()
+      run.reviewFiles.clear(); run.inspectedBy.clear(); run.repairs.clear()
       notify(run.sessionID)
       if (runs.size > 64) for (const [id, item] of runs) {
         if (item.ended) runs.delete(id)
@@ -215,7 +249,7 @@ export default {
     const active = run => run && !run.ended && runs.get(run.sessionID) === run
     async function prepare(run, current, query) {
       try {
-        await Promise.all([refreshIndex(run, current, query), board(run.sessionID).then(room => {
+        await Promise.all([refreshIndex(run, { initial: current, query }), board(run.sessionID).then(room => {
           if (active(run)) run.swarm = !!room?.enabled
         })])
       } finally {
@@ -227,7 +261,6 @@ export default {
       if (!['build', 'autopilot'].includes(event.agent)) return
       const { sessionID } = event, current = await ctx.session.get({ sessionID })
       if (!local(current) || current.agent !== event.agent) return
-      const query = question(event.messages)
       const owner = current.metadata?.swarmOwner
       if (owner) {
         const parent = runs.get(owner)
@@ -242,20 +275,30 @@ export default {
         if (!(ownerSession.permissions ?? []).every(unrestricted)) revoke(parent)
         const canRead = parent.indexing && await readable(current)
         if (!active(parent)) return
-        const hints = canRead && parent.indexing && parent.suggestions ? suggest(project.snapshot?.files ?? [], query, memory.repairs, 3) : []
-        const data = canRead && parent.indexing ? suggestions(memory, hints, query, links.get(sessionID).discovery) : ''
+        const link = links.get(sessionID)
+        if (link?.run !== parent) return
+        const query = canRead && parent.indexing && parent.suggestions ? question(event.messages) : ''
+        const files = project.snapshot?.files
+        // Worker prompts can include a long brief and board. Reuse the ranking
+        // until the assignment, file list or repair history actually changes.
+        if (query && files && (link.query !== query || link.files?.deref() !== files || link.repairs !== memory.repairs)) {
+          link.hints = suggest(files, query, memory.repairs, 3)
+          link.files = new WeakRef(files); link.query = query; link.repairs = memory.repairs
+        }
+        const data = canRead && parent.indexing ? suggestions(memory, query && files ? link.hints : [], query, link.discovery) : ''
         const guide = 'Accelerator: focus on assigned files; reuse board results; skip unrelated exploration.'
         event.system.push({ type: 'text', text: [guide, data].filter(Boolean).join('\n') })
         return
       }
       const started = current.time.busy
       if (!started || started <= (current.time.idle ?? 0)) return
-      let run = runs.get(sessionID)
+      let run = runs.get(sessionID), query
       if (!run || run.started !== started) {
         if (run?.started > started) return
         close(run, 'interrupted', started)
         // Reserve the turn before any asynchronous work. Concurrent context
         // hooks share preparation, but each still receives required instructions.
+        query = question(event.messages)
         run = new Task({ sessionID, started, agent: event.agent, directory, mode: memory.mode, checks: {}, hints: [], query,
           swarm: false, suggestions: memory.suggestions })
         const first = starts.get(sessionID)
@@ -272,7 +315,8 @@ export default {
       if (!active(run)) return
       if (run.review === 'working') await review(run)
       if (!active(run)) return
-      const data = run.indexing && !run.changed ? suggestions(memory, run.hints, query, run.discovery) : ''
+      const data = run.indexing && !run.changed && (run.hints.length || memory.note)
+        ? suggestions(memory, run.hints, query ?? (run.hints.length ? question(event.messages) : ''), run.discovery) : ''
       const text = [instructions(run), data].filter(Boolean).join('\n')
       if (text) event.system.push({ type: 'text', text })
     })
@@ -291,11 +335,17 @@ export default {
       if (link?.run === run && run.calls.has(`${event.sessionID}:${event.id}`)) link.discovery.observe(event, Date.now())
       const change = run.after(event)
       if (edits.has(event.tool)) {
-        project.invalidate(change?.edited)
+        project.invalidate(change?.edited, change?.ignore)
+        root.invalidate(change?.edited, change?.ignore)
+        // Other chats may still be preparing a response with the old hints.
+        if (change?.ignore) {
+          pruneHints([], run)
+        }
         if (run.indexing && change?.refresh) await refreshIndex(run)
       }
-      if (['swarm_wait', 'read_board', 'swarm'].includes(event.tool)) await review(run)
-      notify(run.sessionID)
+      if (!link && ['swarm_wait', 'read_board', 'swarm'].includes(event.tool)) await review(run)
+      // Worker searches and board traffic don't change coordinator counters.
+      if (!link || edits.has(event.tool)) notify(run.sessionID)
     })
     // OpenCode 2.6.7 filters file.edited out of server subscriptions. Invalidate
     // via execute.after above, plus the snapshot TTL for external edits.

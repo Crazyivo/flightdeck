@@ -23,6 +23,9 @@ const files = [
 const queries = [
   { id: 'exact', text: 'Fix src/checkout/cart.js.', expected: [cart], recent: [tax] },
   { id: 'windows', text: 'Открой `.\\src\\checkout\\cart.js:8:2`', expected: [cart] },
+  { id: 'mention', text: 'Открой @src/checkout/cart.js', expected: [cart] },
+  { id: 'mention-name', text: 'Проверь @settings.ts для admin', expected: [admin], recent: [shop] },
+  { id: 'missing-mention', text: 'Открой @examples/checkout/cart.js', expected: [] },
   { id: 'pair', text: 'Compare src/checkout/cart.js and src/checkout/tax.js', expected: [cart, tax] },
   { id: 'basename', text: 'cart.js', expected: [cart], recent: [test] },
   { id: 'ambiguous', text: 'settings.ts', expected: [shop, admin], recent: [admin], first: admin },
@@ -83,6 +86,33 @@ export function score(tasks, answers) {
   return { hits, misses, extras, top1, quiet, details }
 }
 
+// Measure work inside the plugin separately from the end-to-end path queries.
+// A fresh list makes each lookup cold even when the OS filesystem cache is warm.
+async function components(dir, rounds) {
+  const paths = Array.from({ length: 1499 }, (_, i) => `src/components/shared${i % 20}/uiComponent${i}.tsx`).concat(cart)
+  const times = { basename: [], recursive: [], rootOnly: [] }
+  for (let i = 0; i < rounds; i++) {
+    const fresh = paths.slice(), start = performance.now()
+    const answer = suggest(fresh, 'Проверь cart.js', [], limit)
+    times.basename.push(performance.now() - start)
+    if (!isDeepStrictEqual(answer, [cart])) throw Error('Unexpected filename match')
+    for (const rootOnly of i % 2 ? [true, false] : [false, true]) {
+      const t = performance.now()
+      const index = await scan(dir, undefined, { rootOnly })
+      times[rootOnly ? 'rootOnly' : 'recursive'].push(performance.now() - t)
+      if (index.partial || !isDeepStrictEqual(index.checks, {}) || !isDeepStrictEqual(index.files, rootOnly ? [] : files)) {
+        throw Error('Unexpected runner scan')
+      }
+    }
+  }
+  const median = values => {
+    values.sort((a, b) => a - b)
+    return (values[Math.floor((rounds - 1) / 2)] + values[Math.floor(rounds / 2)]) / 2
+  }
+  return { samples: rounds, paths: paths.length, basenameMs: median(times.basename),
+    recursiveMs: median(times.recursive), rootOnlyMs: median(times.rootOnly) }
+}
+
 const modes = {
   linear: 'Без индекса: scan + буквальный поиск слов в путях',
   cold: 'Холодный: новый Project + get + suggest на запрос',
@@ -126,17 +156,19 @@ export async function benchmark(rounds = 3) {
         ...score(queries, answers[mode]) }
     }
     const scope = 'Локальный поиск на синтетическом проекте. Кэш ОС не сбрасывается. Время ИИ не измеряется.'
-    return { scope, files: files.length, limit, rounds, queries, results }
+    return { scope, files: files.length, limit, rounds, queries, results, components: await components(dir, rounds) }
   })
 }
 
 export function format(report, json = false) {
   if (json) return JSON.stringify(report, null, 2)
-  const { scope, files, limit, rounds, queries, results } = report
+  const { scope, files, limit, rounds, queries, results, components: c } = report
   const positive = queries.filter(q => q.expected.length).length
   return [scope, `Файлов: ${files}. Лимит подсказок: ${limit}. Запросов: ${queries.length}, раундов: ${rounds}. Качество за один раунд:`,
     ...Object.values(results).map(r => `${r.method}: p50/p95 ${r.p50Ms.toFixed(3)}/${r.p95Ms.toFixed(3)} мс/запрос; ` +
       `пути: ${r.hits} найдено, ${r.misses} пропущено, ${r.extras} лишних; топ-1 ${r.top1}/${positive}, без шума ${r.quiet}/${queries.length - positive}`),
+    `Поиск по имени без готового индекса (${c.paths} путей): медиана ${c.basenameMs.toFixed(3)} мс.`,
+    `Обход проекта (${files} файлов), медиана: полный ${c.recursiveMs.toFixed(3)} мс, только корень ${c.rootOnlyMs.toFixed(3)} мс.`,
   ].join('\n')
 }
 
