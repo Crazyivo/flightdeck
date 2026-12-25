@@ -4,7 +4,7 @@
 
 FlightDeck объединяет четыре плагина для **OpenCode Desktop** с русским интерфейсом. Составьте план задачи, распределите работу между агентами и следите за расходом токенов прямо в чате.
 
-**[Скачать FlightDeck для Windows](https://github.com/Crazyivo/flightdeck/releases/download/v0.1.1/flightdeck-0.1.1-windows.zip)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start)
+**[Скачать FlightDeck для Windows](https://github.com/Crazyivo/flightdeck/releases/download/v0.1.1/flightdeck-0.1.1-windows.zip)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start) · [Creators](#creators)
 
 ![AutoPilot с бюджетом 2,5 млн токенов и карта исполнителей Swarm](docs/autopilot.png)
 
@@ -84,3 +84,10 @@ FlightDeck brings four community plugins to OpenCode Desktop: task planning and 
 Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightdeck/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
 
 Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
+
+## Creators
+
+- **[Crazyivo](https://github.com/Crazyivo)** — Founder & Project Lead
+- **[ChatGPT](https://chatgpt.com/)** — AI assistance with development, testing and documentation
+
+*Built by Crazyivo with ChatGPT.*
