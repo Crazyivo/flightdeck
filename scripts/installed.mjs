@@ -3,10 +3,12 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Host } from '@opencode/plugin/host'
+import { exercise } from './flow.mjs'
 
 // Resolve the installed package exactly as the OpenCode 2.6.7 host does.
 const root = process.argv[2]
 assert(root && path.isAbsolute(root))
+const plugins = []
 for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token-meter']) {
   const directory = path.join(root, id)
   const entry = Host.resolve({ directory })
@@ -28,5 +30,8 @@ for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token
   const { default: plugin } = await import(entry.server)
   assert.equal(plugin.id, id)
   assert.equal(typeof plugin.setup, 'function')
+  plugins.push(plugin)
 }
 console.log('PASS: OpenCode resolved five GUI manifests and three server plugins from the installed package')
+await exercise(plugins)
+console.log('PASS: installed plugins shared a simulated AutoPilot turn, token budget and independent review in quiet mode')

@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { EventEmitter, on } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { setImmediate as tick } from 'node:timers/promises'
+
+// Exercise the same three server modules from source and from the installed ZIP.
+// The host supplies deterministic session events and shell receipts. No model,
+// external commands, network, user profile or persistent storage are needed.
+export async function exercise(plugins) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'flightdeck flow '))
+  const location = { directory }, agent = 'autopilot', model = { providerID: 'fixture', id: 'offline' }
+  const sessions = new Map(), hooks = new Map(), events = new EventEmitter(), dispose = []
+  const agents = { build: { id: 'build', permissions: [] } }, api = {}, tools = {}
+  const hook = (name, fn) => hooks.set(name, [...(hooks.get(name) ?? []), fn])
+  const emit = async (name, event) => { for (const fn of hooks.get(name) ?? []) await fn(event) }
+  const rpc = Object.assign(({ id, methods }) => Object.fromEntries(Object.keys(methods).map(name =>
+    [name, async arg => api[id][name](arg)])), {
+    register({ id }, methods) { api[id] = methods; return { events: { emit: async () => {} } } },
+  })
+  let seq = 0
+  const host = {
+    location, rpc, permission: { hook, assert: async () => {} },
+    agent: {
+      list: async () => ({ data: Object.values(agents) }),
+      transform: fn => fn({ get: id => agents[id], update: (id, change) => change(agents[id] = { id }) }),
+    },
+    tool: { hook, transform: fn => fn({ add: spec => { tools[spec.name] = spec } }) },
+    event: { async *subscribe({ signal, types }) {
+      for await (const [e] of on(events, 'event', { signal })) if (types.includes(e.type)) yield e
+    } },
+    session: {
+      hook, get: async ({ sessionID }) => sessions.get(sessionID),
+      async create(input) {
+        const id = `s${sessions.size}`
+        const s = { ...input, id, time: { busy: 100 }, tokens: { input: 0 }, messages: [] }
+        sessions.set(id, s)
+        return s
+      },
+      async prompt({ sessionID, text }) {
+        const s = sessions.get(sessionID), msg = { type: 'user', id: `msg${++seq}`, text }
+        s.time.busy++; s.reply = Promise.withResolvers(); s.messages.push(msg)
+        return msg
+      },
+      wait: async ({ sessionID }) => sessions.get(sessionID).reply.promise,
+      context: async ({ sessionID }) => sessions.get(sessionID).messages,
+      update: async () => {}, interrupt: async () => {},
+    },
+  }
+  async function context(sessionID, text, messages = []) {
+    const event = { agent, model, sessionID, system: [], tools: { ...tools, read: {}, glob: {}, grep: {}, shell: {}, write: {} },
+      messages: [{ role: 'user', content: [{ type: 'text', text }] }, ...messages] }
+    await emit('context', event)
+    return event
+  }
+  async function invoke(sessionID, tool, input, result) {
+    const event = { sessionID, agent, tool, input, id: `call${++seq}` }
+    await emit('execute.before', event)
+    if (tools[tool]) result = await tools[tool].execute(input, { sessionID, signal: AbortSignal.timeout(3000) })
+    else if (tool === 'read') result = { content: await readFile(path.join(directory, input.path), 'utf8') }
+    else if (tool === 'write') await writeFile(path.join(directory, input.path), input.content)
+    await emit('execute.after', { ...event, status: 'completed', result })
+    return event.id
+  }
+  async function charge(sessionID, input) {
+    const s = sessions.get(sessionID)
+    s.tokens = { input: s.tokens.input + input }
+    events.emit('event', { type: 'session.usage.updated', created: 120, data: { sessionID, tokens: s.tokens } })
+    events.emit('event', { type: 'session.step.ended', created: 121, data: { sessionID, assistantMessageID: `msg${++seq}`, tokens: { input } } })
+    await tick()
+  }
+  try {
+    const body = 'export class Cart {}\n' + '// fixture\n'.repeat(80)
+    await writeFile(path.join(directory, 'cart.js'), body)
+    await writeFile(path.join(directory, 'tax.js'), 'export const tax = 1')
+    for (const plugin of plugins) {
+      const values = new Map()
+      const storage = { get: async k => values.get(k), set: async (k, v) => values.set(k, v) }
+      dispose.push(await plugin.setup({ ...host, storage }))
+    }
+    const { sessionID } = await api.swarm.start({ agent, model })
+    const owner = { sessionID }, call = (...args) => invoke(sessionID, ...args)
+    const request = 'Исправь корзину и запусти тесты. У меня катка.'
+    await api.accelerator.configure({ sessionID, mode: 'maximum' })
+    await api.autopilot.budget({ preset: 'custom', tokens: 25_000_000 })
+    await emit('prompt', owner)
+    await context(sessionID, request)
+    await call('autopilot', { action: 'plan', plan: ['Исправить расчёт', 'Запустить тесты'] })
+    const messages = []
+    for (let i = 0; i < 2; i++) {
+      const input = { path: 'cart.js' }, id = await call('read', input)
+      messages.push({ role: 'assistant', content: [{ type: 'tool-call', name: 'read', id, input }] },
+        { role: 'tool', content: [{ type: 'tool-result', name: 'read', id, result: { type: 'text', value: body } }] })
+    }
+    const sent = await context(sessionID, request, messages)
+    assert.match(sent.messages.at(-1).content[0].result.value, /Identical read/)
+    assert.equal(messages.at(-1).content[0].result.value, body)
+    await charge(sessionID, 100)
+    for (const name of ['cart', 'tax']) await call('write', { path: name + '.js', content: `export const ${name} = 2` })
+    await call('autopilot', { action: 'check' })
+    await call('shell', { command: 'node --test' }, { metadata: { exit: 0 } })
+    const pass = () => call('autopilot', { action: 'pass', note: 'Checked changes and tests' })
+    await assert.rejects(pass(), /одобрение/)
+    for (const files of [['cart.js'], ['cart.js', 'tax.js']]) {
+      await call('swarm', { action: 'review', brief: 'Inspect cart.js and tax.js' })
+      await tick()
+      const room = await api.swarm.state(owner), worker = sessions.get(room.reviewerID)
+      assert.equal(room.parallel, 1)
+      assert.equal(room.people.length, 1)
+      const review = await context(worker.id, worker.messages.at(-1).text)
+      assert.deepEqual(Object.keys(review.tools).sort(), ['glob', 'grep', 'read'])
+      for (const file of files) await invoke(worker.id, 'read', { path: file })
+      await charge(worker.id, 15)
+      worker.messages.push({ type: 'assistant', id: `msg${++seq}`, finish: 'stop',
+        content: [{ type: 'text', text: `REVIEW_OK\nChecked ${files.join(', ')}` }] })
+      worker.reply.resolve()
+      await call('swarm_wait', {})
+      if (files.length === 1) await assert.rejects(pass(), /одобрение/)
+    }
+    await pass()
+    events.emit('event', { type: 'session.execution.succeeded', created: 250, data: owner })
+    await tick()
+    const { run, history, pairs } = await api.accelerator.state(owner)
+    const { run: pilot } = await api.autopilot.state(owner)
+    assert.equal(run.review, 'passed'); assert.equal(run.complete, true); assert.equal(run.pressure, 'game')
+    assert.equal(run.cacheHits, 1); assert.equal(run.elapsed, 150); assert.equal(run.tokens, 130)
+    assert.equal(history[0].checked, 1); assert.deepEqual(pairs, [['cart.js', 'tax.js']])
+    assert.equal(pilot.phase, 'passed'); assert.equal(pilot.limit, 25_000_000)
+    assert.equal(pilot.members, 1); assert.equal(pilot.team, 30); assert.equal(pilot.used, run.tokens)
+  } finally {
+    for (const cleanup of dispose.reverse()) await cleanup()
+    await rm(directory, { recursive: true, force: true })
+  }
+}
