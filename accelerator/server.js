@@ -9,17 +9,37 @@ const str = { type: 'string' }
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
 const method = input => ({ input, output: { type: 'object', additionalProperties: true } })
 const session = method(object({ sessionID: str }))
+const chatFields = { mode: { ...str, enum: Object.keys(modes) }, suggestions: { type: 'boolean' }, quiet: { type: 'boolean' }, optimize: { type: 'boolean' } }
 const definition = {
   id: 'accelerator', methods: {
     state: session, policy: session, refresh: session,
-    configure: method(object({ sessionID: str, mode: { ...str, enum: Object.keys(modes) }, suggestions: { type: 'boolean' },
-      quiet: { type: 'boolean' }, optimize: { type: 'boolean' }, note: str, forget: { type: 'boolean' } }, ['sessionID'])),
+    configure: method(object({ sessionID: str, ...chatFields, note: str, forget: { type: 'boolean' } }, ['sessionID'])),
+    start: method(object({ agent: str, model: object({ providerID: str, id: str, variant: str }, ['providerID', 'id']),
+      ...chatFields }, ['agent', 'model'])),
   }, events: { changed: { schema: object({ sessionID: str }) } },
 }
 const team = { id: 'swarm', methods: { state: session }, events: {} }
 const cleanNote = text => typeof text === 'string' ? text.trim().slice(0, 480) : ''
 const end = ['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted']
 const closed = ['session.deleted', 'session.moved', 'session.archived']
+
+function preferences(input, base) {
+  return {
+    mode: typeof input?.mode === 'string' && Object.hasOwn(modes, input.mode) ? input.mode : base.mode,
+    quiet: typeof input?.quiet === 'boolean' ? input.quiet : base.quiet,
+    suggestions: typeof input?.suggestions === 'boolean' ? input.suggestions : base.suggestions,
+    optimize: typeof input?.optimize === 'boolean' ? input.optimize : base.optimize,
+  }
+}
+
+function validate(input) {
+  if (input.mode !== undefined && (typeof input.mode !== 'string' || !Object.hasOwn(modes, input.mode))) throw Error('Неизвестный режим.')
+  for (const flag of ['quiet', 'optimize', 'suggestions']) {
+    if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw Error('Проверь настройки чата.')
+  }
+  if (input.note !== undefined && (typeof input.note !== 'string' || input.note.length > 480)) throw Error('Заметка: до 480 символов.')
+  return Object.keys(chatFields).some(k => input[k] !== undefined)
+}
 
 function question(messages) {
   const input = messages?.findLast(m => m.role === 'user')?.content
@@ -98,14 +118,25 @@ export default {
     }
     let writing = Promise.resolve(), storageError = false, monitoring = true
     const saved = await ctx.storage.get(key).catch(() => { storageError = true })
+    // A failed initial read is different from an empty project. Never replace
+    // unread preferences or project memory with a partial set of defaults.
+    const unread = storageError
+    // Older versions did not record which chat selected a mode. Keep existing
+    // opt-outs and load limits as defaults, without spreading a mode to all chats.
+    const defaults = { mode: 'balanced', quiet: saved?.quiet === true, suggestions: saved?.suggestions !== false, optimize: saved?.optimize !== false }
     let memory = {
-      suggestions: saved?.suggestions !== false,
-      quiet: saved?.quiet === true, optimize: saved?.optimize !== false,
+      quiet: defaults.quiet, suggestions: defaults.suggestions, optimize: defaults.optimize,
+      chats: Object.fromEntries(Object.entries(saved?.chats ?? {}).filter(([id]) => id).map(([id, value]) => [id, preferences(value, defaults)])),
       pairs: Array.isArray(saved?.pairs) ? saved.pairs.filter(p => Array.isArray(p) && p.length === 2 && p.every(visible)).slice(0, 16) : [],
-      mode: Object.hasOwn(modes, saved?.mode) ? saved.mode : 'balanced', note: cleanNote(saved?.note),
+      note: cleanNote(saved?.note),
       repairs: Array.isArray(saved?.repairs) ? saved.repairs.filter(visible).slice(0, 6) : [],
       // Only known, argument-free runner forms may become project defaults.
       runners: Array.isArray(saved?.runners) ? saved.runners.filter(cmd => typeof cmd === 'string' && cmd.length < 40 && checkName(cmd, {})).slice(0, 4) : [],
+    }
+    function settings(id, data = memory) { return Object.hasOwn(data.chats, id) ? data.chats[id] : defaults }
+    function optimizing(run) {
+      const selected = settings(run.sessionID)
+      return run.suggestions && run.optimize && selected.optimize && selected.suggestions
     }
     function checks(index) {
       if (index === empty || Object.keys(index.checks).length) return index.checks
@@ -136,7 +167,9 @@ export default {
     }
     function persist(update) {
       const next = writing.then(async () => {
+        if (unread) throw Error('Не удалось загрузить настройки Accelerator.')
         const value = update(memory)
+        if (value === memory) return
         await ctx.storage.set(key, value)
         memory = value
         storageError = false
@@ -145,24 +178,42 @@ export default {
       return next
     }
     function adapt(run) {
-      run.pressure = memory.quiet ? 'quiet' : run.game ? 'game' : load.sample()
+      run.pressure = settings(run.sessionID).quiet ? 'quiet' : run.game ? 'game' : load.sample()
+    }
+    const active = run => run && !run.ended && runs.get(run.sessionID) === run
+    const board = sessionID => swarm.state({ sessionID }).catch(() => null)
+    async function membership(parent, sessionID) {
+      const room = await board(parent.sessionID)
+      if (active(parent) && room?.enabled && room.people?.some(p => p.sessionID === sessionID)) return room
+    }
+    async function workerRun(sessionID) {
+      const linked = links.get(sessionID)?.run
+      if (linked || !sessionID || ![...runs.values()].some(r => r.swarm && !r.ended)) return linked
+      // A new worker is visible on the board before its first context hook.
+      // Confirm membership without attaching any tool or token accounting yet.
+      const worker = await ctx.session.get({ sessionID }).catch(() => null)
+      const parent = runs.get(worker?.metadata?.swarmOwner)
+      if (active(parent) && local(worker) && worker.agent === parent.agent && await membership(parent, sessionID)) return parent
     }
     async function policy({ sessionID }) {
-      const run = runs.get(sessionID)
+      const run = runs.get(sessionID) ?? await workerRun(sessionID)
       if (run && !run.ended) {
         adapt(run)
         return { mode: run.mode, parallel: run.parallel, adaptive: true }
       }
-      return { mode: memory.mode, parallel: memory.quiet ? 1 : modes[memory.mode].parallel }
+      const { mode, quiet } = settings(sessionID)
+      return { mode, parallel: quiet ? 1 : modes[mode].parallel }
     }
     async function state({ sessionID }) {
-      const run = runs.get(sessionID)
+      const run = runs.get(sessionID), parent = run ? undefined : await workerRun(sessionID)
+      const selected = parent ? { mode: parent.mode, suggestions: parent.suggestions, optimize: parent.optimize,
+        quiet: settings(parent.sessionID).quiet } : settings(sessionID)
       // A passive UI update must not trigger disk access using an old turn's permissions.
       const index = run?.indexing ? indexFor(run).snapshot ?? empty : empty
       const repairs = memory.repairs.filter(f => index.files.includes(f))
-      const saved = run && !run.indexing ? { mode: memory.mode, suggestions: memory.suggestions, note: '', runners: [] } : memory
-      const pairs = run?.indexing && run.suggestions && memory.optimize ? memory.pairs.filter(pair => pair.every(f => index.files.includes(f))) : []
-      return { sessionID, ...saved, quiet: memory.quiet, optimize: memory.optimize, repairs, pairs,
+      const hide = parent || run && !run.indexing
+      const pairs = run?.indexing && optimizing(run) ? memory.pairs.filter(pair => pair.every(f => index.files.includes(f))) : []
+      return { sessionID, scope: parent ? 'worker' : 'chat', ...selected, note: hide ? '' : memory.note, runners: hide ? [] : memory.runners, repairs, pairs,
         history: history.summary(), symbolCount: run?.indexing && run.suggestions ? sources.get(sessionID)?.count ?? 0 : 0,
         count: index.files.length, partial: index.partial,
         indexing: !!run?.indexing, commands: Object.values(checks(index)),
@@ -175,9 +226,10 @@ export default {
       run.batch = []; run.symbols = []; run.receipts.clear(); run.diagnostics.clear()
       sources.get(run.sessionID)?.invalidate()
     }
-    function resetContext(files) {
-      for (const index of sources.values()) index.invalidate(files)
+    function resetContext(files, sessionID) {
+      for (const [id, index] of sources) if (!sessionID || id === sessionID) index.invalidate(files)
       for (const run of runs.values()) {
+        if (sessionID && sessionID !== run.sessionID) continue
         run.receipts.clear(); run.diagnostics.clear()
         run.symbols = run.symbols.filter(s => files?.length && !files.includes(s.file))
         if (run.symbolHints) {
@@ -229,12 +281,12 @@ export default {
         if (initial && run.suggestions) {
           const limit = modes[run.mode].hints
           const hints = suggest(index.files, query, memory.repairs, limit)
-          const symbols = run.optimize && memory.optimize ? await sourceFor(sessionID).find(query, index.files, hints, limit) : []
+          const symbols = optimizing(run) ? await sourceFor(sessionID).find(query, index.files, hints, limit) : []
           if (!latest()) return
           if (source.snapshot !== index) { revoke(run); return }
-          run.symbols = symbols
-          run.symbolHints = new Set(symbols.map(s => s.file).filter(f => !hints.includes(f)))
-          run.hints = [...new Set([...symbols.map(s => s.file), ...hints])].slice(0, limit)
+          run.symbols = optimizing(run) ? symbols : []
+          run.symbolHints = new Set(run.symbols.map(s => s.file).filter(f => !hints.includes(f)))
+          run.hints = [...new Set([...run.symbols.map(s => s.file), ...hints])].slice(0, limit)
         }
         if (!run.ended) { run.batch = index.batch ?? []; run.update(checks(index)) }
       } catch (error) {
@@ -244,36 +296,59 @@ export default {
         if (run.refreshing === request) run.refreshing = undefined
       }
     }
+    async function configure(input) {
+      const { sessionID, forget, note } = input, personal = validate(input)
+      if (personal && !sessionID) throw Error('Сначала открой чат.')
+      if (sessionID) {
+        const s = await ctx.session.get({ sessionID })
+        if (!s || s.parentID || s.metadata?.swarmOwner || normalize(s.location.directory) !== normalize(directory)) {
+          throw Error('Настройки меняются в основном чате проекта.')
+        }
+      }
+      // Merge inside the serialized write, including mixed note + settings RPCs.
+      // Only explicit overrides are stored. Never send the chat map to clients.
+      await persist(old => {
+        const next = { ...old }
+        if (personal) {
+          const value = preferences(input, settings(sessionID, old))
+          next.chats = { ...old.chats, [sessionID]: value }
+          if (Object.keys(chatFields).every(k => value[k] === defaults[k])) delete next.chats[sessionID]
+        }
+        if (note !== undefined) next.note = cleanNote(note)
+        if (forget) Object.assign(next, { pairs: [], note: '', repairs: [], runners: [] })
+        return next
+      })
+      if (forget) {
+        resetContext(); sources.clear(); history.rows.length = 0
+        for (const run of runs.values()) { run.touched.clear(); run.repairs.clear() }
+      } else if (input.optimize === false || input.suggestions === false) {
+        resetContext(undefined, sessionID); sources.delete(sessionID)
+      }
+      const run = runs.get(sessionID)
+      if (input.quiet !== undefined && run && !run.ended) adapt(run)
+      notify(forget || note !== undefined ? '' : sessionID)
+      return state(input)
+    }
     const rpc = await ctx.rpc.register(definition, {
-      state, policy,
+      state, policy, configure,
+      async start({ agent, model, ...fields }) {
+        // A draft has no session ID. Bind the choice before the first prompt,
+        // without guessing which of several tabs will submit next.
+        if (!validate(fields)) throw Error('Выбери настройку чата.')
+        if (unread) throw Error('Не удалось загрузить настройки Accelerator.')
+        const { data } = await ctx.agent.list()
+        const selected = data.find(a => !a.hidden && a.mode !== 'subagent' && [a.id, a.name].some(s => s?.toLowerCase() === agent.toLowerCase()))
+        if (!selected) throw Error('Недоступный агент.')
+        const chat = await ctx.session.create({ agent: selected.id, model, location: { directory } })
+        return configure({ ...fields, sessionID: chat.id })
+      },
       async refresh(input) {
         const run = runs.get(input.sessionID)
         if (run) { resetContext(); await refreshIndex(run, { force: true }) }
         return state(input)
       },
-      async configure(input) {
-        if (input.mode !== undefined && !Object.hasOwn(modes, input.mode)) throw Error('Неизвестный режим.')
-        if (input.suggestions !== undefined && typeof input.suggestions !== 'boolean') throw Error('Проверь настройку подсказок.')
-        for (const flag of ['quiet', 'optimize']) if (input[flag] !== undefined && typeof input[flag] !== 'boolean') throw Error('Проверь настройки нагрузки.')
-        if (input.note !== undefined && (typeof input.note !== 'string' || input.note.length > 480)) throw Error('Заметка: до 480 символов.')
-        await persist(old => ({ mode: input.mode ?? old.mode, suggestions: input.suggestions ?? old.suggestions,
-          quiet: input.quiet ?? old.quiet, optimize: input.optimize ?? old.optimize, pairs: input.forget ? [] : old.pairs,
-          note: input.forget ? '' : cleanNote(input.note ?? old.note),
-          repairs: input.forget ? [] : old.repairs, runners: input.forget ? [] : old.runners }))
-        if (input.forget || input.optimize === false || input.suggestions === false) {
-          resetContext(); sources.clear()
-          if (input.forget) {
-            history.rows.length = 0
-            for (const run of runs.values()) { run.touched.clear(); run.repairs.clear() }
-          }
-        }
-        for (const run of runs.values()) if (!run.ended) adapt(run)
-        notify('')
-        return state(input)
-      },
     })
     function notify(sessionID) { void rpc.events.emit('changed', { sessionID }).catch(() => {}) }
-    const board = sessionID => swarm.state({ sessionID }).catch(() => null)
     async function review(run) {
       if (!run.review) return true
       const { revision, reviewRound } = run, request = Symbol()
@@ -299,7 +374,7 @@ export default {
         const listing = indexFor(run).snapshot?.files ?? []
         const files = [...run.repairs].map(f => listed(listing, f)).filter(Boolean)
         const runners = [...run.passed].map(k => run.command(k)).filter(cmd => checkName(cmd, {}))
-        const touched = run.suggestions && run.optimize && memory.optimize && memory.suggestions
+        const touched = optimizing(run)
           ? [...new Set([...run.touched].map(f => listed(listing, f)).filter(Boolean))] : []
         const pair = touched.length === 2 && run.touched.size === 2 ? touched.sort() : undefined
         if (pair || files.length || runners.some(cmd => !memory.runners.includes(cmd))) void persist(old => ({ ...old,
@@ -317,7 +392,6 @@ export default {
         if (runs.size <= 64) break
       }
     }
-    const active = run => run && !run.ended && runs.get(run.sessionID) === run
     async function prepare(run, current, query) {
       try {
         await Promise.all([refreshIndex(run, { initial: current, query }), board(run.sessionID).then(room => {
@@ -350,8 +424,8 @@ export default {
         const parent = runs.get(owner)
         if (!active(parent) || parent.agent !== current.agent) return
         if (links.get(sessionID)?.run !== parent) {
-          const room = await board(owner)
-          if (!room?.enabled || !room.people.some(p => p.sessionID === sessionID) || !active(parent)) return
+          const room = await membership(parent, sessionID)
+          if (!room || !active(parent)) return
           if (links.get(sessionID)?.run !== parent) links.set(sessionID, { run: parent, reviewer: room.reviewerID === sessionID,
             discovery: new Discovery(directory, parent.started) })
         }
@@ -377,7 +451,7 @@ export default {
               parent.review = 'working'
             }
           }
-          event.system.push({ type: 'text', text: 'Accelerator: independently read the changed files for this review. Prior approvals and board reports cannot replace a fresh inspection.' })
+          event.system.push({ type: 'text', text: `Accelerator ${parent.mode}: independently read the changed files for this review. Prior approvals and board reports cannot replace a fresh inspection.` })
           return
         }
         const query = canRead && parent.indexing && parent.suggestions ? question(event.messages) : ''
@@ -389,7 +463,7 @@ export default {
           link.files = new WeakRef(files); link.query = query; link.repairs = memory.repairs
         }
         const data = canRead && parent.indexing ? suggestions(memory, query && files ? link.hints : [], query, link.discovery) : ''
-        const guide = 'Accelerator: focus on assigned files; reuse board results; skip unrelated exploration.'
+        const guide = `Accelerator ${parent.mode}: focus on assigned files; reuse board results; skip unrelated exploration.`
         event.system.push({ type: 'text', text: [guide, data].filter(Boolean).join('\n') })
         return
       }
@@ -404,9 +478,10 @@ export default {
         query = question(event.messages)
         const baseline = baselines.get(sessionID)
         if (baseline?.started <= started) baselines.delete(sessionID)
-        run = new Task({ sessionID, started, agent: event.agent, directory, mode: memory.mode, checks: {}, hints: [], query,
-          swarm: false, suggestions: memory.suggestions, tokens: baseline?.started === started ? baseline.tokens : current.tokens })
-        run.optimize = memory.optimize; run.game = playing(query); run.interest = interest(query)
+        const selected = settings(sessionID)
+        run = new Task({ sessionID, started, agent: event.agent, directory, mode: selected.mode, checks: {}, hints: [], query,
+          swarm: false, suggestions: selected.suggestions, tokens: baseline?.started === started ? baseline.tokens : current.tokens })
+        run.optimize = selected.optimize; run.game = playing(query); run.interest = interest(query)
         adapt(run)
         const first = starts.get(sessionID)
         if (first?.created >= started) run.clocks.model.start(first.id, first.created)
@@ -426,7 +501,7 @@ export default {
       run.usage.record(sessionID, current.tokens)
       if (run.review === 'working') await review(run)
       if (!active(run)) return
-      const live = run.indexing && run.suggestions && run.optimize && memory.optimize && project.snapshot
+      const live = run.indexing && optimizing(run) && project.snapshot
       let reuse = '', next = []
       run.compacted = run.repeats = 0
       if (live && run.receipts.size) {
@@ -465,7 +540,7 @@ export default {
       if (link?.run === run && call) link.discovery.observe(event, Date.now())
       const change = run.after(event)
       const files = project.snapshot?.files, source = sources.get(run.sessionID)
-      if (!link && call && run.indexing && run.suggestions && files && run.optimize && memory.optimize &&
+      if (!link && call && run.indexing && files && optimizing(run) &&
           call.revision === run.revision && !call.overlap && !run.writes && event.status === 'completed' && !event.result?.error && !event.result?.isError) {
         if (source && call.source === source && call.sourceEpoch === source.epoch && !event.codemode &&
             call.tool === event.tool && typeof event.id === 'string') {
@@ -524,6 +599,15 @@ export default {
           if (type === 'session.usage.updated') continue
         }
         if (closed.includes(type)) { sources.delete(id); baselines.delete(id) }
+        if (type === 'session.deleted') {
+          links.delete(id)
+          // A first write for this chat may still be queued when it is deleted.
+          void persist(old => {
+            if (!Object.hasOwn(old.chats, id)) return old
+            const chats = { ...old.chats }; delete chats[id]
+            return { ...old, chats }
+          }).catch(() => {})
+        }
         if (end.includes(type) && baselines.get(id)?.started <= created) baselines.delete(id)
         // The first step may begin before the context hook has assembled a task.
         if ((!run || run.ended) && type === 'session.step.started') {

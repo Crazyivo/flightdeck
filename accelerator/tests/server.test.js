@@ -21,19 +21,26 @@ async function setup(t, options = {}) {
   const location = { directory: dir }, root = { agent: 'build', location, time: { busy: 100 } }
   const sessions = { root }, hook = (name, fn) => { hooks[name] = fn }
   let api, id = 0
-  const rpc = () => ({ async state() { if (!options.room) throw Error('Swarm unavailable'); return options.board?.() ?? options.room } })
+  const rpc = () => ({ async state(input) { if (!options.room) throw Error('Swarm unavailable'); return options.board?.(input) ?? options.room } })
   rpc.register = (def, methods) => {
     assert.equal(def.id, 'accelerator'); api = methods
     return { events: { emit: async (_, data) => changed.push(data) } }
   }
   const dispose = await plugin.setup({ location, rpc,
-    storage: { get: async k => store.get(k), set: async (k, value) => {
+    storage: { get: async k => {
+      if (options.unread) throw Error('storage offline')
+      return store.get(k)
+    }, set: async (k, value) => {
       if (options.fail) throw Error('storage offline')
+      await options.beforeWrite?.()
       store.set(k, value)
     } },
     agent: { list: async () => ({ data: ['build', 'autopilot'].map(id => ({ id, permissions: options.rules ?? [] })) }) },
     permission: { assert: async args => { calls.push(args); if (options.deny) throw Error('denied'); await options.authorize?.(args) } },
-    session: { hook, get: async ({ sessionID }) => sessions[sessionID] }, tool: { hook },
+    session: { hook, get: async ({ sessionID }) => sessions[sessionID], create: async input => {
+      const id = 'created' + Object.keys(sessions).length
+      return sessions[id] = { ...input, id, time: { busy: 100 } }
+    } }, tool: { hook },
     event: { async *subscribe({ signal }) { for await (const [e] of on(events, 'event', { signal })) yield e } },
   })
   t.after(dispose)
@@ -70,27 +77,139 @@ test('Build sees relevant paths; settings are scoped, serialized and pinned to t
   await Promise.all([h.configure({ note: 'Решение: корзина в одном модуле.' }), h.configure({ mode: 'fast' })])
   assert.deepEqual(await h.api.policy({ sessionID: 'root' }), { mode: 'balanced', parallel: 3, adaptive: true })
   assert.equal((await h.state()).mode, 'fast')
-  assert.equal((await h.api.policy({ sessionID: 'next' })).parallel, 1)
+  assert.equal((await h.api.policy({ sessionID: 'next' })).parallel, 3)
   assert(h.changed.every(v => Object.keys(v).join() === 'sessionID'))
   const restart = await setup(t, h)
+  assert.equal((await restart.state()).mode, 'fast')
   assert.match(await restart.context(), /Решение:/)
   const separate = await setup(t, { store: h.store })
   assert.equal((await separate.state()).note, '')
   assert.equal((await separate.state()).mode, 'balanced')
 })
 
+test('two concurrent chats and their Swarm workers keep independent limits, checks and review requirements', async t => {
+  const h = await setup(t, { room: {}, board: ({ sessionID }) => ({ enabled: true, people: [{ sessionID: `${sessionID}-worker` }] }) })
+  await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', typecheck: 'tsc', build: 'tsc', lint: 'eslint' } }))
+  h.sessions.other = { ...h.sessions.root, agent: 'autopilot', time: { busy: 110 } }
+  const policy = sessionID => h.api.policy({ sessionID })
+  await Promise.all([h.configure({ mode: 'maximum' }), h.configure({ sessionID: 'other', mode: 'fast' })])
+  assert.deepEqual(h.changed.map(e => e.sessionID).sort(), ['other', 'root'])
+  assert.deepEqual(await policy('root'), { mode: 'maximum', parallel: 6 })
+  assert.deepEqual(await policy('other'), { mode: 'fast', parallel: 1 })
+  assert.deepEqual(await policy(''), { mode: 'balanced', parallel: 3 })
+  const [a, b] = await Promise.all([h.context(), h.context('other')])
+  assert.match(a, /6 concurrent/); assert.match(a, /independent Swarm review/)
+  assert.match(b, /1 concurrent/); assert.doesNotMatch(b, /independent Swarm review/)
+  for (const id of ['root', 'other']) {
+    const worker = `${id}-worker`
+    h.sessions[worker] = { ...h.sessions[id], metadata: { swarmOwner: id } }
+    assert.deepEqual(await policy(worker), await policy(id))
+    const prompt = await h.context(worker)
+    assert.match(prompt, id === 'root' ? /Accelerator maximum:/ : /Accelerator fast:/)
+    assert.equal((await h.state(worker)).scope, 'worker')
+    assert.deepEqual(await policy(worker), await policy(id))
+    await assert.rejects(h.configure({ sessionID: worker, mode: 'balanced' }))
+    await h.tool('edit', { path: 'cart.js' }, 0, worker)
+  }
+  assert.equal((await h.state()).run.checks.length, 4); assert.equal((await h.state()).run.review, 'pending')
+  assert.equal((await h.state('other')).run.checks.length, 1); assert.equal((await h.state('other')).run.review, '')
+  h.sessions.unconfirmed = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  assert.equal((await policy('unconfirmed')).mode, 'balanced')
+  assert.equal(await h.context('unconfirmed'), '')
+  await h.configure({ sessionID: 'other', mode: 'maximum', quiet: true })
+  assert.equal((await h.state('other-worker')).mode, 'fast')
+  assert.equal((await policy('other-worker')).mode, 'fast'); assert.equal((await policy('root-worker')).parallel, 6)
+  await h.configure({ mode: 'fast', quiet: true })
+  assert.deepEqual(await policy('root-worker'), { mode: 'maximum', parallel: 1, adaptive: true })
+  await h.configure({ quiet: false })
+  assert.equal((await policy('root-worker')).parallel, 6)
+  await h.emit('session.execution.interrupted', 150)
+  assert.deepEqual(await policy('root'), { mode: 'fast', parallel: 1 })
+  h.sessions.other.time = { busy: 200 }; await h.context('other')
+  assert.deepEqual(await policy('other'), { mode: 'maximum', parallel: 1, adaptive: true })
+  assert.equal((await h.state('other')).run.pressure, 'quiet')
+  const restart = await setup(t, h)
+  assert.equal((await restart.state('other')).mode, 'maximum'); assert.equal((await restart.state('other')).quiet, true)
+  assert.equal((await restart.state()).mode, 'fast'); assert.equal((await restart.state()).quiet, false)
+  assert.equal((await restart.state('third')).mode, 'balanced'); assert(!('chats' in await restart.state()))
+})
+
+test('draft choices create distinct chats without sending prompts, and detached writes cannot change defaults', async t => {
+  const h = await setup(t), model = { providerID: 'offline', id: 'fixture', variant: 'high' }
+  await assert.rejects(h.configure({ sessionID: '', mode: 'maximum' }))
+  await assert.rejects(h.configure({ sessionID: '', quiet: true }))
+  await assert.rejects(h.configure({ sessionID: 'unknown', mode: 'fast' }))
+  await assert.rejects(h.api.start({ agent: 'missing', model, mode: 'maximum' }))
+  await assert.rejects(h.api.start({ agent: 'build', model, mode: 'bad' }))
+  assert.deepEqual(Object.keys(h.sessions), ['root'])
+  const [a, b] = await Promise.all([h.api.start({ agent: 'Build', model, mode: 'maximum' }),
+    h.api.start({ agent: 'autopilot', model, mode: 'fast', quiet: true })])
+  assert.notEqual(a.sessionID, b.sessionID); assert.deepEqual(h.sessions[a.sessionID].model, model)
+  assert.equal(a.mode, 'maximum'); assert.equal(b.mode, 'fast'); assert.equal(b.quiet, true)
+  assert.equal((await h.state('')).mode, 'balanced'); assert.equal((await h.state()).mode, 'balanced')
+  await h.context(a.sessionID); assert.equal((await h.state(a.sessionID)).run.mode, 'maximum')
+  await h.emit('session.archived', 130, a.sessionID); assert.equal((await h.state(a.sessionID)).mode, 'maximum')
+  await h.emit('session.deleted', 150, a.sessionID); assert.equal((await h.state(a.sessionID)).mode, 'balanced')
+  assert.equal((await h.state(b.sessionID)).mode, 'fast')
+})
+
+test('legacy modes never spread to chats, while project memory, load limits and opt-outs survive migration', async t => {
+  const h = await setup(t)
+  await h.configure({ note: 'Shared decisions' })
+  const old = [...h.store.values()][0]
+  delete old.chats; Object.assign(old, { mode: 'maximum', quiet: true, optimize: false, suggestions: false })
+  const next = await setup(t, h)
+  assert.equal((await next.state()).mode, 'balanced')
+  assert.deepEqual(await next.api.policy({ sessionID: 'second' }), { mode: 'balanced', parallel: 1 })
+  await next.configure({ mode: 'fast', quiet: false, optimize: true, suggestions: true })
+  const restarted = await setup(t, h), other = await restarted.state('other')
+  assert.equal(other.note, 'Shared decisions'); assert.equal(other.mode, 'balanced'); assert.equal(other.quiet, true)
+  assert.equal(other.optimize, false); assert.equal(other.suggestions, false)
+  assert.equal((await restarted.configure({ forget: true })).mode, 'fast')
+  assert.equal((await restarted.state('other')).note, '')
+})
+
 test('invalid configuration and failed writes never replace active settings', async t => {
   const options = {}, h = await setup(t, options)
+  h.sessions.other = { ...h.sessions.root }
+  await h.configure({ sessionID: 'other', mode: 'fast' })
   await assert.rejects(h.configure({ mode: 'constructor' }))
   await assert.rejects(h.configure({ note: 'a'.repeat(481) }))
   await assert.rejects(h.configure({ suggestions: 'false' }))
   options.fail = true
   await assert.rejects(h.configure({ mode: 'maximum' }))
   assert.equal((await h.state()).mode, 'balanced'); assert((await h.state()).storageError)
+  assert.equal((await h.state('other')).mode, 'fast')
   options.fail = false; await h.configure({ mode: 'fast' }); assert(!(await h.state()).storageError)
 })
 
-test('path suggestions are per project and pinned; disabling keeps notes, worker limits and checks', async t => {
+test('an unreadable project cannot be overwritten by a partial set of chat preferences', async t => {
+  const h = await setup(t)
+  await h.configure({ note: 'Shared', mode: 'maximum', suggestions: false })
+  const unavailable = await setup(t, { ...h, unread: true })
+  assert((await unavailable.state()).storageError)
+  await assert.rejects(unavailable.configure({ quiet: true }))
+  await assert.rejects(unavailable.api.start({ agent: 'build', model: {}, mode: 'fast' }))
+  assert.deepEqual(Object.keys(unavailable.sessions), ['root'])
+  const restored = await setup(t, h), state = await restored.state()
+  assert.equal(state.mode, 'maximum'); assert.equal(state.note, 'Shared'); assert.equal(state.suggestions, false)
+})
+
+test('deleting a chat during its first save clears just that chat after the write completes', async t => {
+  const options = {}, h = await setup(t, options)
+  h.sessions.other = { ...h.sessions.root }
+  await h.configure({ sessionID: 'other', mode: 'fast' })
+  const saving = Promise.withResolvers(), release = Promise.withResolvers()
+  options.beforeWrite = () => { saving.resolve(); return release.promise }
+  const write = h.configure({ mode: 'maximum' })
+  await saving.promise; await h.emit('session.deleted', 150)
+  release.resolve(); await write; await tick()
+  const restored = await setup(t, h)
+  assert.equal((await restored.state()).mode, 'balanced')
+  assert.equal((await restored.state('other')).mode, 'fast')
+})
+
+test('path suggestions are per chat and pinned; disabling keeps notes, worker limits and checks', async t => {
   const room = { enabled: true, people: [{ sessionID: 'w' }] }
   const h = await setup(t, { room })
   assert.equal((await h.state()).suggestions, true)
@@ -138,8 +257,8 @@ test('simultaneous chats with different path settings request only the necessary
   assert.deepEqual(h.calls[0].resources, [path.join(h.dir, '*')])
   assert.deepEqual(h.calls[1].resources, ['package.json', '.gitignore'].map(f => path.join(h.dir, f)))
   assert.equal((await h.state()).count, 2)
-  await h.configure({ suggestions: true })
   h.sessions.other = { ...h.sessions.root }
+  assert.equal((await h.state('other')).suggestions, true)
   assert.match(await h.context('other', 'Fix login'), /src\/login\.ts/)
   assert.equal((await h.state('other')).count, 3); assert.equal((await h.state()).count, 2)
   assert.deepEqual(h.calls[2].resources, [path.join(h.dir, '**', '*')])
@@ -178,7 +297,7 @@ test('a root-only chat can hide a path previously suggested in another chat and 
   h.sessions.quiet = { ...h.sessions.root }
   await mkdir(path.join(h.dir, 'src')); await writeFile(path.join(h.dir, 'src', 'login.ts'), '')
   for (const id of ['root', 'w']) assert.match(await h.context(id, 'Fix login'), /src\/login\.ts/)
-  await h.configure({ suggestions: false })
+  await h.configure({ sessionID: 'quiet', suggestions: false })
   await h.context('quiet')
   await writeFile(path.join(h.dir, 'src', '.gitignore'), 'login.ts')
   await h.tool('edit', { path: 'src/.gitignore' }, 0, 'quiet')
@@ -397,6 +516,9 @@ test('symbol lookups are chat-local, expire on source changes and cannot broaden
   const text = 'export function computeTotal() { return "not in prompts" }'
   await h.context(); await h.tool('read', { path: 'cart.js' }, 0, 'root', text)
   assert.equal((await h.state()).symbolCount, 1)
+  await h.configure({ sessionID: 'other', optimize: false })
+  assert.equal((await h.state()).symbolCount, 1); assert.equal((await h.state()).optimize, true)
+  await h.configure({ sessionID: 'other', optimize: true })
   await h.emit('session.execution.succeeded', 180); root.time = { busy: 200 }
   const prompt = await h.context('root', 'Find computeTotal()')
   assert.match(prompt, /"definitions":\[\{"file":"cart.js","symbol":"computeTotal","line":1/)

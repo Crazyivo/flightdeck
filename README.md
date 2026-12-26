@@ -24,9 +24,13 @@ FlightDeck объединяет пять плагинов для **OpenCode Desk
 
 ## Как пользоваться
 
-### Accelerator · 0.4.1
+### Accelerator · 0.4.2
 
-Нажмите **Accelerator** рядом с выбором модели. Режим сохраняется для папки проекта и применяется со следующей задачи в **Build** или **AutoPilot**. Включать Swarm для работы Accelerator необязательно.
+Нажмите **Accelerator** рядом с выбором модели. Режим сохраняется **для этого чата и его команды Swarm**. В одной папке можно одновременно работать в Maximum и Fast в разных чатах. Если сменить режим во время задачи, текущие проверки и требования к ревью сохранятся до её завершения. Новый режим действует со следующей задачи в **Build** или **AutoPilot**. Swarm включается отдельно.
+
+**Новый чат.** По умолчанию выбран Balanced. Если изменить настройки чата до первого сообщения, Accelerator создаст чат с выбранными агентом и моделью и откроет его в новой вкладке. Текст скопируется без отправки. Непустой черновик сохранится, вложения останутся в нём. Удобнее выбрать режим до добавления вложений.
+
+**После обновления с FlightDeck 0.5.1 или более ранней версии** выберите Fast или Maximum заново в нужных чатах. Прежняя версия хранила один режим для всей папки без указания чата. Прежние настройки тихого режима, подсказок путей и индекса кода служат начальными значениями. Теперь каждый чат сохраняет их отдельно. Заметка, история проверенных исправлений и сравнение режимов остаются общими для проекта.
 
 **Советы перед отправкой.** В основном чате Build дождитесь конца ответа и наберите «Сделай сайт с нуля». Не отправляйте сообщение. После паузы в 0,4 секунды Accelerator проверит, доступен ли AutoPilot, и предложит его над полем ввода. Для независимых частей задачи он может предложить Swarm, для подготовки релиза — Maximum. Если в корне не нашлось команд проверки, совет может напомнить открыть папку самого проекта. Папка и настройки автоматически не меняются.
 
@@ -38,7 +42,7 @@ FlightDeck объединяет пять плагинов для **OpenCode Desk
 - **Balanced** (по умолчанию): тесты, проверка типов и сборка, если доступны. До трёх исполнителей одновременно.
 - **Maximum**: дополнительно линтер. Если включён Swarm, до шести исполнителей одновременно, одно из девяти мест зарезервировано для итогового ревью без права редактирования. Ревью расходует токены текущей модели и входит в общие лимиты.
 
-**Тихий режим** сохраняется для проекта. В этом режиме Swarm выдаёт новые задания по одному, Accelerator обходит по одной папке, пропускает подготовку соседних путей и просит модель выполнять проверки по очереди. Уже начатые задания продолжаются. Тот же предел действует на одну задачу, если написать, например, «у меня катка». При высокой загрузке процессора или нехватке памяти Accelerator временно снижает параллелизм. Нагрузка измеряется по запросу, максимум раз в секунду. Плагин не отслеживает игровые процессы и FPS. Режим, модель, бюджет и обязательные проверки сохраняются.
+**Тихий режим** сохраняется для чата. В этом режиме Swarm выдаёт новые задания по одному, Accelerator обходит по одной папке, пропускает подготовку соседних путей и просит модель выполнять проверки по очереди. Уже начатые задания продолжаются. Тот же предел действует на одну задачу, если написать, например, «у меня катка». При высокой загрузке процессора или нехватке памяти Accelerator временно снижает параллелизм. Нагрузка измеряется по запросу, максимум раз в секунду. Плагин не отслеживает игровые процессы и FPS. Режим, модель, бюджет и обязательные проверки сохраняются.
 
 В начале задачи Accelerator выбирает по запросу до 3, 6 или 10 подходящих путей. Индекс содержит до 5 000 путей на глубине до 8 каталогов, учитывает простые правила `.gitignore` и пропускает скрытые файлы, зависимости, ссылки и вложенные репозитории. Индекс общий для чатов одной папки. Правка содержимого известного файла сохраняет индекс путей. После добавления, перемещения или удаления файлов и по истечении 30 секунд он обновляется при следующей задаче. Изменения команд проекта и `.gitignore` вызывают обновление сразу. Кнопка обновления перечитывает структуру проекта с проверкой текущих разрешений. При ограничениях на чтение или поиск индекс может быть недоступен.
 
@@ -141,7 +145,7 @@ FlightDeck brings five community plugins to OpenCode Desktop: project indexing a
 
 Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightdeck/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
 
-Open **Accelerator** beside the model selector to choose Fast, Balanced (default) or Maximum. Project notes and suggested file paths are included in model context. Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers and the Maximum reviewer use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
+Open **Accelerator** beside the model selector to choose Fast, Balanced (default) or Maximum for the current chat and its Swarm team. Changes apply on the next task. After upgrading from 0.5.1 or earlier, select Fast or Maximum again in the relevant chats. Changing a draft's mode opens a new chat and copies the text; attachments stay in the original draft. Project notes and suggested file paths are included in model context. Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers and the Maximum reviewer use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
 
 Desktop can suggest one setting or plugin while you type in Build or AutoPilot. The advisor uses local Russian and English phrase matching. It never sends your draft to the server or changes settings. In an idle Build chat, type “Build a website from scratch” and pause to see the AutoPilot suggestion when available. Check the status or disable suggestions for all windows under **Accelerator → Советы перед отправкой**.
 

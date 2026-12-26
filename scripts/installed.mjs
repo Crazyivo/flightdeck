@@ -36,4 +36,5 @@ console.log('PASS: OpenCode resolved five GUI manifests and three server plugins
 const advisor = await import(pathToFileURL(path.join(root, 'accelerator', 'gui', 'advisor.ts')))
 await exercise(plugins, advisor)
 console.log('PASS: installed advisor checked real plugin state before and after enabling Swarm and Maximum')
+console.log('PASS: concurrent Maximum and Fast Swarm teams kept separate queues, policies and review requirements')
 console.log('PASS: installed plugins shared a simulated AutoPilot turn, token budget and independent review in quiet mode')

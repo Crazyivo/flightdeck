@@ -14,13 +14,17 @@ export default plugin.defineWindow(ctx => {
   function target(): Target | undefined {
     const session = Sessions.Routed()
     if (!Composer.Active() || session?.parentId) return
-    const server = session?.serverId || Tabs.List().find(t => t.active)?.server
+    const tab = Tabs.List().find(t => t.active)
+    if (tab && (tab.sessionId ?? "") !== (session?.id ?? "")) return
+    if (tab && session && tab.server !== session.serverId) return
+    const server = session?.serverId || tab?.server
     const directory = session?.directory || Composer.Directory()
-    if (server && directory) return { server, directory, sessionID: session?.id ?? "" }
+    if (server && directory) return { server, directory, sessionID: session?.id ?? "", draftTab: session ? undefined : tab?.id }
   }
   function route() {
     const t = target()
     if (same(t, current)) return
+    timer?.cancel(); timer = undefined
     current = t; revision++; state = undefined
     if (Popover.IsOpen("details")) Popover.Close()
     saving = error = memory = confirming = dirty = false
@@ -33,18 +37,49 @@ export default plugin.defineWindow(ctx => {
       if (Popover.IsOpen("details")) sync()
     })
   }
-  function sync(method = "state", fields: Record<string, string | boolean> = {}) {
-    const t = current
-    if (!t || saving || !same(t, target())) return
+  function sync(method = "state", fields: Record<string, string | boolean> = {}, t = current) {
+    if (!t || t !== current || saving || !same(t, target())) return
+    const personal = method === "configure" && fields.note === undefined && !fields.forget
+    if (personal && state?.scope !== "chat") return
+    const start = personal && !t.sessionID
+    const model = start ? Composer.Model() : undefined
+    const agent = start ? Composer.Agent() || "build" : ""
+    const text = start ? Composer.Text() : ""
+    if (start && (!model || !t.draftTab || !Server.IsLive())) { Toast.Info("Accelerator", "Выбери проект и модель для нового чата."); return }
+    if (start && !text && !Composer.IsEmpty()) { Toast.Info("Accelerator", "Выбери режим до добавления вложений или в открытом чате."); return }
+    if (start && dirty) { Toast.Info("Accelerator", "Сначала сохрани заметку проекта."); return }
     const id = ++revision
     saving = method !== "state"; changed.Fire()
     task.spawn(async () => {
       try {
-        const result = await Server.RpcAsync<State & { output?: State }>("accelerator", method, { sessionID: t.sessionID, ...fields },
+        const input = start && model ? { agent, model: { providerID: model.providerId, id: model.modelId, variant: model.variant || undefined }, ...fields }
+          : { sessionID: t.sessionID, ...fields }
+        const result = await Server.RpcAsync<State & { output?: State }>("accelerator", start ? "start" : method, input,
           { server: t.server, directory: t.directory, timeout: 8 })
-        if (revision !== id) return
+        if (revision !== id || !same(t, target())) return
         const data = result.json?.output ?? result.json
-        if (!result.ok || !data || data.sessionID !== t.sessionID || !data.mode) throw Error("rpc")
+        if (!result.ok || !data || !data.mode) throw Error("rpc")
+        if (start && model && t.draftTab) {
+          if (!data.sessionID || data.scope !== "chat") throw Error("start")
+          const now = Composer.Model()
+          if (Composer.Text() !== text || !text && !Composer.IsEmpty() || (Composer.Agent() || "build") !== agent || now?.modelId !== model.modelId ||
+            now?.providerId !== model.providerId || now?.variant !== model.variant) {
+            Toast.Info("Accelerator", "Чат создан. Изменённый черновик остался в этой вкладке."); return
+          }
+          // Empty drafts are safe to close. Desktop cannot enumerate attachments;
+          // keep every nonempty draft and copy text only to the new, empty chat.
+          const close = Composer.IsEmpty()
+          const opened = Tabs.Open({ sessionId: data.sessionID, server: t.server, focus: true })
+          if (!opened) throw Error("tab")
+          if (close && opened !== t.draftTab) Tabs.Close(t.draftTab)
+          if (text) task.delay(.2, () => {
+            if (!same(target(), { ...t, sessionID: data.sessionID, draftTab: undefined }) || !Composer.IsEmpty() || Sessions.Routed()?.busy) return
+            Composer.SetText(text); Composer.Focus()
+            Toast.Info("Accelerator", "Текст скопирован. Черновик и вложения остались в прежней вкладке.")
+          })
+          return
+        }
+        if (data.sessionID !== t.sessionID) throw Error("rpc")
         state = data; error = false
         if (!dirty || fields.note !== undefined || fields.forget) {
           if (editor.Text() !== data.note) editor.SetText(data.note)
@@ -104,13 +139,15 @@ export default plugin.defineWindow(ctx => {
     if (Sessions.Routed()?.parentId) return null
     const press = view.Handler(open), narrow = Layout.Narrow()
     // The host replaces the root slot key. Keep the popover anchor inside it.
-    return view.Memo("launcher", `${narrow}:${view.dark}`, () => ui.row({ align: "center" }, [ui.frame({ key: "acc-open", role: "button", label: "Accelerator", help: "Режим, проверки и память проекта", radius: 6,
+    return view.Memo("launcher", `${narrow}:${view.dark}`, () => ui.row({ align: "center" }, [ui.frame({ key: "acc-open", role: "button", label: "Accelerator", help: "Режим чата, проверки и память проекта", radius: 6,
       hover: "surface-hover", press: "surface-press", cursor: "pointer", direction: "row", h: 26, px: 5, gap: 5, align: "center", focusable: true,
       keys: ["Space", "Enter"], onKey: press, onPress: press }, [gauge(17),
       !narrow && ui.text("Accelerator", { size: 12, color: "text-base", weight: "medium" }),
     ])]))
   } })
   ctx.AddPopover({ id: "details", title: "Accelerator", width: 378, render(view) {
+    const owner = current
+    const configure = (fields: Record<string, string | boolean>) => { if (owner && owner === current) sync("configure", fields, owner) }
     const width = Layout.Narrow() ? 310 : 378
     const adviceHint = advisor.hint(), adviceEnabled = advisor.enabled.Get()
     const version = `${changed.Version()}:${editor.Version()}:${width}:${view.dark}:${adviceEnabled}:${adviceHint}`
@@ -118,15 +155,15 @@ export default plugin.defineWindow(ctx => {
       editor, saving, error, memory, confirming,
       adviceHint, adviceEnabled, setAdvice: on => advisor.enabled.Set(on),
       page: on => { memory = on; confirming = false; changed.Fire() },
-      select: mode => sync("configure", { mode }),
-      suggest: suggestions => { confirming = false; sync("configure", { suggestions }) },
-      toggle: (key, value) => { confirming = false; sync("configure", { [key]: value }) },
-      save: () => { if (editor.Text().length <= 480) sync("configure", { note: editor.Text() }) },
+      select: mode => configure({ mode }),
+      suggest: suggestions => { confirming = false; configure({ suggestions }) },
+      toggle: (key, value) => { confirming = false; configure({ [key]: value }) },
+      save: () => { if (editor.Text().length <= 480) configure({ note: editor.Text() }) },
       forget: () => {
-        if (confirming) sync("configure", { forget: true })
+        if (confirming) configure({ forget: true })
         confirming = !confirming; changed.Fire()
       },
-      refresh: () => sync("refresh"),
+      refresh: () => sync("refresh", {}, owner),
     }))
   } })
   ctx.AddCommand({ id: "status", title: "Accelerator: режим, проверки и память", run: open })
@@ -135,6 +172,6 @@ export default plugin.defineWindow(ctx => {
   Composer.PickerChanged.Connect(() => task.defer(route))
   Server.OnEvent("rpc.accelerator.changed", { allServers: true }).Connect(event => {
     const data = event.data?.data ?? event.data
-    if (current?.server === event.serverId && (!data?.sessionID || data.sessionID === current.sessionID)) schedule(.2)
+    if (current?.server === event.serverId && (!event.directory || event.directory === current.directory) && (!data?.sessionID || data.sessionID === current.sessionID)) schedule(.2)
   })
 })

@@ -16,7 +16,7 @@ type Run = {
   symbols?: { file: string; symbol: string; line: number }[]
 }
 export type State = {
-  sessionID: string; mode: Mode; note: string; repairs: string[]; runners: string[]; count: number; partial: boolean
+  sessionID: string; scope?: "chat" | "worker"; mode: Mode; note: string; repairs: string[]; runners: string[]; count: number; partial: boolean
   commands: string[]; run?: Run; storageError: boolean; monitoring: boolean; indexing: boolean; suggestions?: boolean
   quiet?: boolean; optimize?: boolean; symbolCount?: number; pairs?: string[][]; history?: Summary[]
 }
@@ -44,14 +44,14 @@ const reasons = { quiet: "Тихий режим", game: "Нагрузка сни
 
 function toggle(key: "quiet" | "optimize", name: string, state: State, a: Actions) {
   if (typeof state[key] !== "boolean") return
-  return ui.row(row, [title(name), ui.switch({ key: "acc-" + key, label: name, checked: state[key] === true, disabled: a.saving,
+  return ui.row(row, [title(name), ui.switch({ key: "acc-" + key, label: name, checked: state[key] === true, disabled: a.saving || state.scope !== "chat",
     onChange: e => { if (typeof e.checked === "boolean") a.toggle(key, e.checked) } })])
 }
 
 function comparison(rows: Summary[]) {
   return ui.col({ w: "full", gap: 8 }, [
     title("Сравнение режимов"),
-    detail("Медианы за последние 30 задач с запуска сервера. В долю проверенных входят только задачи с проверками."),
+    detail("Медианы за последние 30 задач проекта с запуска сервера. В долю проверенных входят только задачи с проверками."),
     ...rows.map(r => ui.col({ w: "full", gap: 3 }, [
       ui.row(row, [title(`${modes[r.mode]} · задач: ${r.count}`), ui.text(time(r.elapsed), { color: ink, size: 13, tabular: true, weight: "medium" })]),
       detail([r.eligible ? `Проверено: ${r.checked} из ${r.eligible}` : "Без проверок", `Сбоев: ${r.fixes}`,
@@ -177,8 +177,11 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
     ]),
     a.error && ui.text("Сервер не ответил. Данные могли устареть. Обнови индекс.", { role: "alert", w: "full", wrap: true, color: ink, size: 12 }),
     !state && !a.error && detail("Загрузка настроек…"),
-    state?.storageError && detail("Не удалось сохранить память. Проверь доступ к хранилищу OpenCode."),
+    state?.storageError && detail("Ошибка хранилища OpenCode. Проверь настройки чата и память проекта."),
     state && !state.monitoring && detail("События сервера недоступны. Время задачи может быть неточным."),
+    state && !state.scope && detail("Обнови серверную часть Accelerator для раздельных режимов чатов."),
+    state?.scope === "worker" && detail("Исполнитель Swarm использует режим основного чата. Измени настройки там."),
+    state?.scope === "chat" && !state.sessionID && detail("Изменение настроек чата откроет новую вкладку. Текст скопируется, вложения останутся в черновике."),
     state && (a.memory ? ui.col({ w: "full", gap: 10 }, [
       title("Заметка для этого проекта"),
       detail("Заметка доступна модели и исполнителям. Не добавляй пароли и ключи."),
@@ -189,9 +192,9 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
       typeof state.suggestions === "boolean" && ui.col({ w: "full", gap: 4 }, [
         ui.row(row, [title("Подсказывать пути к файлам"),
           ui.switch({ key: "acc-suggestions", label: "Подсказывать модели пути к файлам", checked: state.suggestions !== false,
-            disabled: a.saving, onChange: event => { if (typeof event.checked === "boolean") a.suggest(event.checked) } }),
+            disabled: a.saving || state.scope !== "chat", onChange: event => { if (typeof event.checked === "boolean") a.suggest(event.checked) } }),
         ]),
-        detail("Для модели и исполнителей со следующей задачи."),
+        detail("Для этого чата и его исполнителей со следующей задачи."),
       ]),
       toggle("optimize", "Индекс кода и сжатие повторов", state, a),
       state.optimize !== undefined && detail(!state.suggestions ? "Для индекса кода включи подсказки путей." : state.optimize ? `Объявлений в открытых файлах чата: ${state.symbolCount ?? 0}.` : "Индекс кода и сжатие отключены."),
@@ -209,18 +212,20 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
       !state.indexing && detail(run ? "Индекс недоступен. Проверь разрешения на чтение проекта." : "Индекс и время появятся после первой задачи в Build или AutoPilot."),
       state.indexing && !run?.manual && !run?.checks.length && detail(state.commands.length ? `В проекте доступны: ${state.commands.join(", ")}.` : "Команды проверки в корне проекта не найдены."),
       run && rule(),
-      ui.row(row, [title(run?.active ? "Режим следующей задачи" : "Режим проекта"),
+      ui.row(row, [title(state.sessionID ? "Режим этого чата" : "Режим нового чата"),
         state.indexing && ui.text(`Файлов: ${state.count}${state.partial ? "+" : ""}`, { size: 12, color: muted, tabular: true })]),
       ui.row({ ...row, pad: 3, gap: 3, fill: "surface-2", radius: 9 }, (["fast", "balanced", "maximum"] as const).map(mode => {
-        const selected = state.mode === mode, press = view.Handler(() => { if (!selected && !a.saving) a.select(mode) })
+        const selected = state.mode === mode, disabled = a.saving || state.scope !== "chat"
+        const press = view.Handler(() => { if (!selected && !disabled) a.select(mode) })
         return ui.frame({ key: "acc-" + mode, role: "button", label: modes[mode] + (selected ? ", выбран" : ""), help: help[mode],
-          center: true, h: 31, grow: 1, w: 0, radius: 7, disabled: a.saving, focusable: true, keys: ["Enter", "Space"], onKey: press, onPress: press,
+          center: true, h: 31, grow: 1, w: 0, radius: 7, disabled, focusable: true, keys: ["Enter", "Space"], onKey: press, onPress: press,
           fill: selected ? ink : undefined, hover: selected ? ink : "surface-hover" }, [
           ui.text(modes[mode], { color: selected ? "bg-base" : muted, size: 12, weight: "medium" }),
         ])
       })),
+      run?.active && run.mode !== state.mode && detail(`Сейчас действует ${modes[run.mode]}. ${modes[state.mode]} применится со следующей задачи к этому чату и его команде Swarm.`),
       detail(help[state.mode]), state.partial && state.indexing && detail("Часть файлов недоступна или достигнут лимит индекса."),
-      toggle("quiet", "Тихий режим", state, a),
+      toggle("quiet", "Тихий режим в этом чате", state, a),
       state.quiet !== undefined && detail(state.quiet || run?.active && run.pressure
         ? `${!state.quiet && run?.pressure ? reasons[run.pressure] + ". " : ""}Swarm выдаёт по одному заданию. Модель получает просьбу запускать проверки по очереди.`
         : "При высокой нагрузке Accelerator сам уменьшит число одновременных задач."),

@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module'
 import { intent, recommend, tips } from '../gui/advisor.ts'
 
 const target = { server: 'local', directory: 'E:\\sites', sessionID: 'root' }
-const defaults = { mode: 'balanced', quiet: false, suggestions: true, optimize: true, commands: [] }
+const defaults = { scope: 'chat', mode: 'balanced', quiet: false, suggestions: true, optimize: true, commands: [] }
 function services(state = {}, team = { enabled: false }, pilot = { preset: 'custom' }) {
   const plugins = { accelerator: { ...defaults, ...state }, swarm: team, autopilot: pilot }
   return { plugins, calls: [], IsLive: () => true,
@@ -126,13 +126,18 @@ async function desktop(t) {
     if (!events.has(name)) events.set(name, signal())
     return events.get(name)
   } })
-  const input = { text: '', tab: 'a', session, delivery: 'send', enabled: true, narrow: false, open: [] }
+  const input = { text: '', tab: 'a', session, delivery: 'send', enabled: true, narrow: false, open: [], closed: [], notices: [] }
   const stored = { Changed: signal(), Get: () => input.enabled, Version: () => stored.Changed.Version(), Set(value) { input.enabled = value; stored.Changed.Fire(value) } }
   const composer = { Active: () => true, Agent: () => session.agent, Delivery: () => input.delivery, Text: () => input.text,
+    IsEmpty: () => !input.text && !input.attachment, Model: () => ({ providerId: 'local', modelId: 'test', variant: 'high' }),
+    SetText: value => { input.text = value }, Focus() {},
     Directory: () => target.directory, TextChanged: signal(), Submitted: signal(), PickerChanged: signal(), FocusChanged: signal() }
   const servicesByName = {
     Composer: composer, Sessions: { Routed: () => input.session, Changed: signal(), RoutedChanged: signal() }, Server: server,
-    Tabs: { Changed: signal(), List: () => [{ active: true, id: input.tab, server: 'local' }] },
+    Toast: { Info: (_, text) => input.notices.push(text), Error: (_, text) => input.notices.push(text) },
+    Tabs: { Changed: signal(), List: () => [{ active: true, id: input.tab, server: 'local', sessionId: input.session?.id, kind: input.session ? 'session' : 'draft' }],
+      Open(spec) { input.open.push(spec); input.session = { ...session, id: spec.sessionId }; input.text = ''; return input.tab = 'created' },
+      Close: id => input.closed.push(id) },
     Store: { Value(name, value) { assert.equal(name, 'task-advice'); assert.equal(value, true); return stored } },
     Layout: { Narrow: () => input.narrow }, Popover: { IsOpen: () => false, Open: p => input.open.push(p.id), Toggle: p => input.open.push(p.id) },
     Contracts: { Use(name) {
@@ -143,7 +148,7 @@ async function desktop(t) {
   const view = { Memo: (_, __, render) => render(), Handler: fn => fn }
   const layout = (props, children) => children.flat(Infinity).filter(Boolean)
   globalThis.testUI = { col: layout, row: layout, frame: (p, children) => [p, ...layout(p, children)], text: text => ({ text }), button: p => p, canvas: p => p, switch: p => p }
-  globalThis.task = { delay(seconds, fn) { assert.equal(seconds, .4); pending.add(fn); return { cancel: () => pending.delete(fn) } },
+  globalThis.task = { delay(seconds, fn) { assert([.4, .2].includes(seconds)); pending.add(fn); return { cancel: () => pending.delete(fn) } },
     defer: fn => fn(), spawn: fn => fn() }
   t.after(() => { hooks.deregister(); delete globalThis.task; delete globalThis.testUI })
   const { default: setup } = await import('../gui/init.ts')
@@ -159,6 +164,77 @@ async function desktop(t) {
     render(props = {}) { return slots.advice.render(view, { sessionId: input.session?.id, ...props }) ?? [] },
   }
 }
+
+test('a stale panel cannot configure another chat, and a late response cannot switch its mode', async t => {
+  const h = await desktop(t), late = Promise.withResolvers()
+  const values = new Map([['root', 'balanced'], ['other', 'fast']])
+  h.server.RpcAsync = async (_, method, input) => {
+    if (method === 'configure') { values.set(input.sessionID, input.mode); await late.promise }
+    return { ok: true, json: { ...defaults, sessionID: input.sessionID, mode: values.get(input.sessionID) } }
+  }
+  h.launcher().onPress(); await h.flush()
+  const old = h.panel().find(x => x.key === 'acc-maximum')
+  old.onPress(); assert.equal(values.get('root'), 'maximum')
+  h.input.session = { ...h.session, id: 'other' }; h.Sessions.RoutedChanged.Fire()
+  h.launcher().onPress(); await h.flush()
+  old.onPress(); late.resolve(); await h.flush(); await h.flush()
+  assert.equal(values.get('other'), 'fast')
+  assert.equal(h.panel().find(x => x.key === 'acc-fast').label, 'Fast, выбран')
+})
+
+test('choosing a draft mode binds a new chat before sending, preserves nonempty drafts and never posts their text', async t => {
+  const h = await desktop(t)
+  h.input.session = null; h.input.text = 'private draft'; h.input.attachment = true
+  h.launcher().onPress(); await h.flush()
+  const requests = []
+  h.server.RpcAsync = async (_, method, input) => {
+    requests.push({ method, input })
+    return { ok: true, json: { ...defaults, mode: input.mode, sessionID: 'new-chat' } }
+  }
+  h.panel().find(x => x.key === 'acc-maximum').onPress(); await h.flush()
+  h.input.attachment = false; await h.flush()
+  assert.deepEqual(requests, [{ method: 'start', input: { agent: 'build', model: { providerID: 'local', id: 'test', variant: 'high' }, mode: 'maximum' } }])
+  assert.equal(h.input.session.id, 'new-chat'); assert.equal(h.input.text, 'private draft')
+  assert.deepEqual(h.input.closed, [])
+})
+
+test('changing draft tabs during creation never pastes into another tab or steals focus', async t => {
+  const h = await desktop(t), late = Promise.withResolvers()
+  h.input.session = null; h.input.text = 'first'
+  h.launcher().onPress(); await h.flush()
+  h.server.RpcAsync = () => late.promise
+  h.panel().find(x => x.key === 'acc-fast').onPress()
+  h.input.tab = 'b'; h.input.text = 'second'; h.Tabs.Changed.Fire()
+  late.resolve({ ok: true, json: { ...defaults, sessionID: 'created', mode: 'fast' } }); await h.flush()
+  assert.deepEqual(h.input.open, ['details']); assert.deepEqual(h.input.closed, []); assert.equal(h.input.text, 'second')
+})
+
+test('an attachment or a new edit while a draft is opening keeps the original tab intact', async t => {
+  const h = await desktop(t)
+  h.input.session = null; h.input.attachment = true
+  h.launcher().onPress(); await h.flush()
+  const choose = () => h.panel().find(x => x.key === 'acc-maximum').onPress()
+  choose(); await h.flush()
+  assert.deepEqual(h.server.calls.map(c => c.method), ['state'])
+  for (const entry of [{ attachment: true }, { text: 'still typing' }]) {
+    h.input.attachment = false
+    const late = Promise.withResolvers()
+    h.server.RpcAsync = () => late.promise
+    choose(); Object.assign(h.input, entry)
+    late.resolve({ ok: true, json: { ...defaults, sessionID: 'created', mode: 'maximum' } }); await h.flush()
+    assert.deepEqual(h.input.open, ['details']); assert.deepEqual(h.input.closed, [])
+  }
+  assert.equal(h.input.text, 'still typing')
+})
+
+test('an older server cannot turn a chat selection into a project setting', async t => {
+  const h = await desktop(t)
+  delete h.server.plugins.accelerator.scope
+  h.launcher().onPress(); await h.flush()
+  const button = h.panel().find(x => x.key === 'acc-maximum')
+  assert.ok(button.disabled); button.onPress(); await h.flush()
+  assert.deepEqual(h.server.calls.map(c => c.method), ['state'])
+})
 
 test('the Accelerator button opens a panel with the same global advice switch as Settings', async t => {
   const h = await desktop(t)

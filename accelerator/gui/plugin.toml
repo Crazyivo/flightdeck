@@ -1,9 +1,9 @@
 id = "accelerator"
 name = "Accelerator"
-version = "0.4.1"
+version = "0.4.2"
 contract = "1.22"
 entry = "init.ts"
-description = "Советы перед отправкой, память проекта, поиск функций, диагностика и сравнение режимов в Build и AutoPilot."
+description = "Режимы для каждого чата и его команды Swarm, советы перед отправкой, память проекта и проверки в Build и AutoPilot."
 capabilities = ["server-rpc"]
 
 [[stores]]

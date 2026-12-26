@@ -1,8 +1,8 @@
 import type { State } from "./view"
 
 export const tips = {
-  quiet: ["Тихий режим", "Чтобы снизить нагрузку, запускай проверки и задания Swarm по очереди. Режим сохранится для проекта."],
-  fast: ["Fast", "Для правки текста хватит одной основной проверки. Обязательные проверки сохранятся. Режим действует на весь проект."],
+  quiet: ["Тихий режим", "Чтобы снизить нагрузку, запускай проверки и задания Swarm по очереди. Режим сохранится в этом чате."],
+  fast: ["Fast", "Для правки текста хватит одной основной проверки. Обязательные проверки сохранятся. Режим действует только в этом чате."],
   balanced: ["Balanced", "После правок пригодятся тесты, проверка типов и сборка, если они есть в проекте."],
   parallel: ["Balanced", "В Fast исполнители Swarm работают по очереди. В Balanced могут работать до трёх одновременно."],
   maximum: ["Maximum", "Для важных изменений включи все доступные проверки. С активным Swarm добавится ревью за дополнительные токены."],
@@ -78,8 +78,8 @@ export function intent(draft: string): Intent | undefined {
   if (verify || /компонент|страниц|форму|функци|модул|\b(api|page|component|module|function)\b/.test(text)) return "balanced"
 }
 
-export type Target = { server: string; directory: string; sessionID: string }
-export const same = (a?: Target, b?: Target) => a?.server === b?.server && a?.directory === b?.directory && a?.sessionID === b?.sessionID
+export type Target = { server: string; directory: string; sessionID: string; draftTab?: string }
+export const same = (a?: Target, b?: Target) => a?.server === b?.server && a?.directory === b?.directory && a?.sessionID === b?.sessionID && a?.draftTab === b?.draftTab
 
 async function status<T extends { sessionID: string }>(server: ServerService, t: Target, plugin: string) {
   const res = await server.RpcAsync<T & { output?: T }>(plugin, "state", { sessionID: t.sessionID },
