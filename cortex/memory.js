@@ -97,3 +97,34 @@ export function recall(notes, messages) {
   return notes.map(({ text }) => ({ text, rank: [...words(text)].filter(w => query.has(w)).length }))
     .sort((a, b) => b.rank - a.rank).slice(0, limits.recall).map(n => n.text)
 }
+
+const durable = /(?:запомни|сохрани|договорились|решили|фиксируем|правило|решение|используем|храним|сохраняем|всегда|никогда|по умолчанию|учитываем|берём|выбрали|\b(?:remember|save|agreed|decided|decision|rule|use|store|always|never|default)\b)/iu
+const confirmed = /(?:принято|зафиксировал|зафиксировано|договорённость|решение|правило|используем|храним|сохраняем|проверено|исправлено|\b(?:agreed|decision|rule|we use|we store|verified|fixed|implemented)\b)/iu
+const transient = /(?:npm|pnpm|yarn|node|git|powershell|pytest|cargo|команд[аыу]|файл[аеуы]?|тесты?|сборк[аеуы]?|коммит|commit|pull request|прогресс|готово|сделал|добавил|изменил|[\\/]\w|```|https?:\/\/)/iu
+const splitFacts = text => text.replace(/```[\s\S]*?```/gu, '').split(/(?:\r?\n|(?<=[.!?。！？])\s+)/u)
+  .map(line => line.trim().replace(/^(?:[-*•]|\d+[.)]|#{1,6}|>)\s*/u, '').trim())
+  .filter(Boolean)
+const fact = (line, marker) => {
+  const text = line.replace(/^(?:важно|запомни|сохрани|решение|правило|договорились|решили|фиксируем|remember|save|decision|rule|agreed)\s*[:\-]\s*/iu, '').trim()
+  if (!marker.test(line) || text.length < 8 || text.length > limits.text || /[?？]$/u.test(text) || transient.test(line)) return
+  try { return clean(text) } catch { return }
+}
+
+function textOf(message) {
+  if (message?.type === 'user') return typeof message.text === 'string' ? message.text : ''
+  if (message?.type !== 'assistant' || !Array.isArray(message.content)) return ''
+  return message.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
+}
+
+// Cortex extracts only explicit, reusable facts locally after a successful turn.
+// It never sends the transcript to another model and never treats tool output as a fact.
+export function automatic(messages) {
+  if (!Array.isArray(messages) || !messages.length) return []
+  const userIndex = messages.findLastIndex(m => m?.type === 'user')
+  if (userIndex < 0) return []
+  const user = splitFacts(textOf(messages[userIndex])).map(line => fact(line, durable)).filter(Boolean)
+  const assistant = splitFacts(messages.slice(userIndex + 1).findLast(m => m?.type === 'assistant') ?
+    textOf(messages.slice(userIndex + 1).findLast(m => m?.type === 'assistant')) : '')
+    .map(line => fact(line, confirmed)).filter(Boolean)
+  return [...new Set([...user, ...assistant].map(fold))].map(key => [...user, ...assistant].find(text => fold(text) === key)).slice(0, limits.writes)
+}

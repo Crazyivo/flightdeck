@@ -8,7 +8,7 @@ import { clean, recall, restore, limits } from '../memory.js'
 
 async function setup(t, options = {}) {
   const values = options.store ?? new Map(), location = { directory: path.resolve(options.dir ?? 'first') }
-  const sessions = new Map(), events = new EventEmitter(), changed = [], permissions = [], hooks = {}
+  const sessions = new Map(), transcripts = options.transcripts ?? new Map(), events = new EventEmitter(), changed = [], permissions = [], hooks = {}
   const add = (id, overrides) => {
     const s = { id, agent: 'build', location, time: { busy: Date.now() + 10000 }, ...overrides }
     sessions.set(id, s); return s
@@ -26,7 +26,7 @@ async function setup(t, options = {}) {
     } },
     permission: { assert: async input => { permissions.push(input); if (options.deny) throw Error('denied'); await options.authorize?.() } },
     tool: { transform(fn) { fn({ add(spec) { tool = spec } }) } },
-    session: { hook(name, fn) { hooks[name] = fn }, get: async ({ sessionID }) => sessions.get(sessionID),
+    session: { hook(name, fn) { hooks[name] = fn }, get: async ({ sessionID }) => sessions.get(sessionID), context: async ({ sessionID }) => structuredClone(transcripts.get(sessionID) ?? []),
       create: async input => add('new-' + sessions.size, input) },
     event: { async *subscribe({ signal, types }) {
       for await (const [e] of on(events, 'event', { signal })) if (types.includes(e.type)) yield e
@@ -34,7 +34,7 @@ async function setup(t, options = {}) {
   })
   t.after(dispose)
   const state = (sessionID = 'site') => rpc.state({ sessionID })
-  return { rpc, sessions, add, values, changed, events, permissions, state, tool, dispose,
+  return { rpc, sessions, transcripts, add, values, changed, events, permissions, state, tool, dispose,
     async change(op, fields = {}, sessionID = 'site') {
       const { revision, space } = await state(sessionID)
       return rpc.change({ sessionID, revision, space, op, ...fields })
@@ -48,6 +48,15 @@ async function setup(t, options = {}) {
       return tool.execute({ text }, { sessionID, agent: sessions.get(sessionID)?.agent, signal: new AbortController().signal, ...overrides })
     },
   }
+}
+
+async function eventually(read, match) {
+  for (let i = 0; i < 30; i++) {
+    const value = await read()
+    if (match(value)) return value
+    await tick()
+  }
+  throw new Error('Timed out waiting for Cortex event')
 }
 
 test('no model data, no tool and no writes until a project is explicitly selected', async t => {
@@ -127,6 +136,34 @@ test('read-only is per chat, detach also stops recall and invalidates already is
   assert.ok((await h.context('other')).tools.cortex_save)
   await h.change('detach'); assert.equal((await h.context()).text, '')
   assert.equal((await h.state('other')).notes.length, 1)
+})
+
+test('successful tasks are captured locally without a model tool call, while failed and read-only tasks are ignored', async t => {
+  const h = await setup(t)
+  await h.change('create', { text: 'Site' })
+  await h.context()
+  const started = h.sessions.get('site').time.busy
+  h.transcripts.set('site', [
+    { type: 'user', text: 'Запомни: используем строгую типизацию.' },
+    { type: 'assistant', content: [{ type: 'text', text: 'Решение: используем строгую типизацию.' }] },
+  ])
+  h.events.emit('event', { type: 'session.execution.succeeded', created: started + 1, data: { sessionID: 'site' } })
+  const saved = await eventually(() => h.state(), value => value.notes.length === 1)
+  assert.deepEqual(saved.notes.map(note => [note.text, note.by]), [['используем строгую типизацию.', 'agent']])
+
+  h.sessions.get('site').time.busy++
+  await h.context()
+  h.transcripts.set('site', [{ type: 'user', text: 'Решение: этот ход должен завершиться ошибкой.' }])
+  const failed = h.sessions.get('site').time.busy
+  h.events.emit('event', { type: 'session.execution.failed', created: failed + 1, data: { sessionID: 'site' } })
+  await tick(); assert.equal((await h.state()).notes.length, 1)
+
+  h.sessions.get('site').time.busy++
+  await h.context()
+  await h.change('auto', { auto: false })
+  h.transcripts.set('site', [{ type: 'user', text: 'Решение: запись после отключения не нужна.' }])
+  h.events.emit('event', { type: 'session.execution.succeeded', created: h.sessions.get('site').time.busy + 1, data: { sessionID: 'site' } })
+  await tick(); assert.equal((await h.state()).notes.length, 1)
 })
 
 test('no mid-task rerouting when selection changes during a permission prompt', async t => {
