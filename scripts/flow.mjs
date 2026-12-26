@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 
-// Exercise the same three server modules from source and from the installed ZIP.
+// Exercise the advisor and three server modules from source and from the installed ZIP.
 // The host supplies deterministic session events and shell receipts. No model,
 // external commands, network, user profile or persistent storage are needed.
-export async function exercise(plugins) {
+export async function exercise(plugins, advisor) {
   const directory = await mkdtemp(path.join(tmpdir(), 'flightdeck flow '))
   const location = { directory }, agent = 'autopilot', model = { providerID: 'fixture', id: 'offline' }
   const sessions = new Map(), hooks = new Map(), events = new EventEmitter(), dispose = [], interrupts = []
@@ -82,10 +82,26 @@ export async function exercise(plugins) {
       const storage = { get: async k => values.get(k), set: async (k, v) => values.set(k, v) }
       dispose.push(await plugin.setup({ ...host, storage }))
     }
+    // Use the registered state handlers, including their real empty-draft responses.
+    const server = { async RpcAsync(plugin, method, input, options) {
+      assert.equal(method, 'state')
+      assert.deepEqual(Object.keys(input), ['sessionID'])
+      assert.equal(options.directory, directory)
+      return { ok: true, json: { output: await api[plugin].state(input) } }
+    } }
+    const suggest = (text, sessionID = '') => advisor.recommend(advisor.intent(text), 'build', server, { directory, server: 'local', sessionID })
+    assert.equal(await suggest('Сделай сайт под ключ'), 'autopilot')
+    assert.equal(await suggest('Сделай фронт и бэк'), 'swarm')
+    assert.equal(await suggest('Используй сварм'), 'swarmOff')
+    assert.equal(await suggest('Подготовь релиз'), 'maximum')
+    assert.equal(sessions.size, 0)
     const { sessionID } = await api.swarm.start({ agent, model })
     const owner = { sessionID }, call = (...args) => invoke(sessionID, ...args)
     const request = 'Исправь корзину и запусти тесты. У меня катка.'
     await api.accelerator.configure({ sessionID, mode: 'maximum' })
+    assert.equal(await suggest('Сделай фронт и бэк', sessionID), undefined)
+    assert.equal(await suggest('Используй Swarm', sessionID), undefined)
+    assert.equal(await suggest('Подготовь релиз', sessionID), undefined)
     await api.autopilot.budget({ preset: 'custom', tokens: 25_000_000 })
     await emit('prompt', owner)
     // OpenCode 2.6.7 can finish naming the chat between the two context hooks.

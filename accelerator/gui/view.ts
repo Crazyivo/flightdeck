@@ -1,4 +1,6 @@
 import ui from "@opencode/ui"
+import { tips } from "./advisor"
+import type { Tip } from "./advisor"
 
 export type Mode = "fast" | "balanced" | "maximum"
 type Status = "pending" | "failed" | "passed"
@@ -62,6 +64,22 @@ export function gauge(size: number) {
     { kind: "path", d: "M4 18a10 10 0 1 1 16 0 M6 11l1.6.4 M12 6.6V8 M17.6 8.6l-5.6 7", stroke: ink, strokeWidth: 1.7, cap: "round" },
     { kind: "circle", center: [12, 15.6], radius: 1.8, fill: ink },
   ] })
+}
+
+export function advice(view: View, tip: Tip, narrow: boolean, action: string, open: () => void, dismiss: () => void) {
+  const [label, reason] = tips[tip]
+  const button = action && ui.button({ key: "acc-advice-open", text: action, label: `${action}: ${label}`, variant: "outline", size: "small", onPress: view.Handler(open) })
+  return ui.col({ w: "full", pb: 5 }, [
+    ui.row({ ...row, align: "start", px: 10, py: 7, radius: 8, fill: "surface-1" }, [
+      !narrow && gauge(16),
+      ui.col({ grow: 1, minW: 0, gap: 3 }, [
+        ui.text(`Совет: ${label}`, { w: "full", wrap: true, role: "status", color: ink, size: 12, weight: "medium" }),
+        detail(reason), narrow && button,
+      ]),
+      !narrow && button,
+      ui.button({ key: "acc-advice-dismiss", icon: "close", label: "Скрыть совет для этого запроса", help: "Скрыть совет для этого запроса", variant: "ghost", size: "small", onPress: view.Handler(dismiss) }),
+    ]),
+  ])
 }
 
 function check(name: string, status: Status, review = false) {

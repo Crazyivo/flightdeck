@@ -1,0 +1,230 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { intent, recommend, tips } from '../gui/advisor.ts'
+
+const target = { server: 'local', directory: 'E:\\sites', sessionID: 'root' }
+const defaults = { mode: 'balanced', quiet: false, suggestions: true, optimize: true, commands: [] }
+function services(state = {}, team = { enabled: false }, pilot = { preset: 'custom' }) {
+  const plugins = { accelerator: { ...defaults, ...state }, swarm: team, autopilot: pilot }
+  return { plugins, calls: [], IsLive: () => true,
+    async RpcAsync(plugin, method, input, options) {
+      this.calls.push({ plugin, method, input, options })
+      if (!plugins[plugin]) return { ok: false }
+      const output = { ...input, ...plugins[plugin] }
+      return { ok: true, json: plugin === 'accelerator' ? { output } : output }
+    },
+  }
+}
+
+test('classifies a draft locally and prioritizes one recommendation', () => {
+  for (const [text, kind] of [
+    ['ИСПРАВЬ опечатку в заголовке', 'fast'], ['Fix a typo', 'fast'],
+    ['Обнови компонент и проверь сборку', 'balanced'], ['Implement the API', 'balanced'],
+    ['Подготовь приложение к релизу', 'maximum'], ['Проведи все проверки перед релизом', 'maximum'],
+    ['Исправь авторизацию и прогони тесты', 'maximum'], ['Update payment migration', 'maximum'],
+    ['Сделай фронтенд и бэкенд', 'swarm'], ['Реализуй три независимые страницы', 'swarm'],
+    ['Используй сварм', 'swarmOff'], ['Для этого используй Swarm', 'swarmOff'], ['Use Swarm to review this', 'swarmOff'],
+    ['Разбей задачу на несколько независимых частей', 'swarm'], ['Мне нужно сделать сайт. Доделай его до конца', 'autopilot'],
+    ['Implement two independent modules', 'swarm'], ['Сделай сайт под ключ', 'autopilot'],
+    ['Найди причину сбоя, исправь и запусти тесты', 'autopilot'], ['Fix the failing tests', 'autopilot'],
+    ['Сделай фронтенд и бэкенд, у меня сейчас катка', 'quiet'], ['Не нагружай компьютер', 'quiet'],
+    ['Сделай фронт и бэк во время матча', 'quiet'], ['Fix a typo while I am gaming', 'quiet'],
+    ['Сколько токенов ушло?', 'meter'], ['Покажи активные чаты', 'mission'],
+    ['Сколько потратили токенов?', 'meter'], ['List active sessions', 'mission'],
+    ['Исправь опечатку. Затем обнови компонент', 'balanced'], ['Исправь баг и проверь результат', 'autopilot'],
+    ['Найди файл с настройками', 'paths'], ['Найди функцию getCart', 'index'],
+  ]) { assert.equal(intent(text), kind, text); assert.ok(tips[kind][1]) }
+})
+
+test('abstains on unrelated questions, commands, code, exclusions and explicit choices', () => {
+  for (const text of ['', 'Привет!', 'Сколько будет 2+2?', 'Как запустить все проверки?', 'Объясни, как сделать фронт и бэк',
+    'Исправь опечатку и слоган', 'Исправь опечатки во всех файлах', 'Сделай фронт и бэк без агентов',
+    'Сделай фронт и бэк по очереди', 'Не включай Swarm, сделай фронт и бэк', 'Сделай фронт и бэк, экономь токены',
+    'Не используй сварм', 'Как включить Swarm?', 'Если попрошу использовать сварм, он запустится?',
+    'Сделай фронт и бэк без сварм', 'Do not use Swarm', 'Explain how to use Swarm', 'Почини кнопку «Включи Swarm»',
+    'Подготовь релиз без проверок', 'Оставь Fast, подготовь релиз', 'Найди функцию без индекса',
+    'Сделай фронт и бэк без субагентов', 'Не выполняй все проверки', 'Prepare release without checks',
+    'Implement two independent modules without agents', 'Не показывай расход токенов', 'Do not show active chats',
+    'Добавь статистику моделей', 'Add token usage counter', 'Как открыть Mission Control и посмотреть активные чаты?',
+    'Сделай сайт под ключ, без советов', 'Do not run all checks', '/test all checks', '!echo all checks',
+    '```fix a typo```', 'Подготовь релиз' + 'x'.repeat(4000)]) assert.equal(intent(text), undefined, text)
+})
+
+test('respects active modes, optional features, read restrictions and previous manual checks', async () => {
+  for (const [want, state, result] of [
+    ['maximum', {}, 'maximum'], ['maximum', { mode: 'maximum' }], ['fast', { mode: 'maximum' }],
+    ['fast', { mode: 'fast' }], ['fast', { indexing: true, commands: ['npm test'] }], ['fast', {}, 'fast'],
+    ['balanced', { mode: 'fast' }, 'balanced'], ['balanced', { mode: 'maximum' }], ['balanced', {}],
+    ['balanced', { mode: 'fast', indexing: true, commands: ['npm test'] }],
+    ['quiet', {}, 'quiet'], ['quiet', { quiet: true }], ['swarm', { quiet: true }],
+    ['paths', { suggestions: false }, 'paths'], ['index', { suggestions: false }, 'paths'],
+    ['index', { optimize: false }, 'index'], ['paths', { optimize: false }], ['index', {}],
+    ['paths', { suggestions: false, run: {}, indexing: false }], ['maximum', { run: { active: true } }],
+    ['balanced', { indexing: true, run: { manual: true } }, 'folder'], ['balanced', { indexing: false, run: { manual: true } }],
+    ['maximum', { sessionID: 'elsewhere' }], ['maximum', { mode: 'unknown' }],
+  ]) assert.equal(await recommend(want, 'build', services(state), target), result, `${want}: ${JSON.stringify(state)}`)
+})
+
+test('checks optional plugins and never enables agents, switches models or sends draft contents', async () => {
+  const server = services()
+  const draft = { ...target, sessionID: '' }
+  assert.equal(await recommend('autopilot', 'autopilot', server, target), undefined)
+  assert.equal(await recommend('meter', 'build', server, draft), undefined)
+  assert.equal(await recommend('mission', 'build', server, target), 'mission')
+  assert.deepEqual(server.calls, [])
+  assert.equal(await recommend(intent('Сделай сайт под ключ: private'), 'build', server, draft), 'autopilot')
+  assert.equal(await recommend('swarm', 'build', server, target), 'swarm')
+  assert.deepEqual(server.calls.map(c => c.plugin), ['autopilot', 'accelerator', 'swarm'])
+  for (const { plugin, method, input, options } of server.calls) {
+    assert.equal(method, 'state')
+    assert.deepEqual(input, { sessionID: plugin === 'autopilot' ? '' : 'root' })
+    assert.deepEqual(options, { server: 'local', directory: 'E:\\sites', timeout: 4 })
+  }
+  assert.equal(await recommend('swarm', 'build', services({}, { enabled: true }), target), undefined)
+  assert.equal(await recommend('swarm', 'build', services({ mode: 'fast' }, { enabled: true }), target), 'parallel')
+  for (const kind of ['swarm', 'swarmOff', 'autopilot']) assert.equal(await recommend(kind, 'build', services({}, null, null), target), undefined)
+})
+
+// Load the actual window entry with a small, synchronous desktop host. Task
+// callbacks run on demand, so routing and in-flight responses are deterministic.
+async function desktop(t) {
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (name === '@opencode/plugin') return { shortCircuit: true, url: 'data:text/javascript,export default {defineWindow: f => f}' }
+      if (name === '@opencode/ui') return { shortCircuit: true, url: 'data:text/javascript,export default globalThis.testUI' }
+      return next(['./view', './advisor'].includes(name) ? name + '.ts' : name, context)
+    },
+  })
+  const pending = new Set(), events = new Map(), contracts = new Map(), slots = {}, settings = {}
+  const signal = () => {
+    const callbacks = []; let version = 0
+    return { Connect: cb => callbacks.push(cb), Fire(value) { version++; for (const cb of callbacks) cb(value) }, Version: () => version }
+  }
+  const session = { id: 'root', serverId: 'local', directory: target.directory, agent: 'build', busy: false }
+  const server = Object.assign(services(), { Connected: signal(), OnEvent(name) {
+    if (!events.has(name)) events.set(name, signal())
+    return events.get(name)
+  } })
+  const input = { text: '', tab: 'a', session, delivery: 'send', enabled: true, narrow: false, open: [] }
+  const stored = { Changed: signal(), Get: () => input.enabled, Version: () => stored.Changed.Version(), Set(value) { input.enabled = value; stored.Changed.Fire(value) } }
+  const composer = { Active: () => true, Agent: () => session.agent, Delivery: () => input.delivery, Text: () => input.text,
+    Directory: () => target.directory, TextChanged: signal(), Submitted: signal(), PickerChanged: signal() }
+  const servicesByName = {
+    Composer: composer, Sessions: { Routed: () => input.session, Changed: signal(), RoutedChanged: signal() }, Server: server,
+    Tabs: { Changed: signal(), List: () => [{ active: true, id: input.tab, server: 'local' }] },
+    Store: { Value(name, value) { assert.equal(name, 'task-advice'); assert.equal(value, true); return stored } },
+    Layout: { Narrow: () => input.narrow }, Popover: { IsOpen: () => false, Open: p => input.open.push(p.id) },
+    Contracts: { Use(name) {
+      const link = { active: true, Changed: signal(), State: () => link.active ? 'active' : 'missing', Get: () => ({ open: () => input.open.push(name) }) }
+      contracts.set(name, link); return link
+    } },
+  }
+  const view = { Memo: (_, __, render) => render(), Handler: fn => fn }
+  const layout = (props, children) => children.flat(Infinity).filter(Boolean)
+  globalThis.testUI = { col: layout, row: layout, text: text => ({ text }), button: p => p, canvas: p => p, switch: p => p }
+  globalThis.task = { delay(seconds, fn) { assert.equal(seconds, .4); pending.add(fn); return { cancel: () => pending.delete(fn) } },
+    defer: fn => fn(), spawn: fn => fn() }
+  t.after(() => { hooks.deregister(); delete globalThis.task; delete globalThis.testUI })
+  const { default: setup } = await import('../gui/init.ts')
+  setup({ GetService: name => servicesByName[name], CreateSignal: signal, CreateEditor: () => ({ Changed: signal(), SetText() {}, Text: () => '' }),
+    AddSlot(s) { slots[s.id] = s }, AddSetting(s) { settings[s.id] = s }, AddPopover() {}, AddCommand() {} })
+  assert.equal(slots.advice.at, 'composer.before')
+  return { input, composer, session, server, events, contracts, pending, ...servicesByName,
+    write(text) { input.text = text; composer.TextChanged.Fire(text) },
+    set(value) { settings['task-advice'].render(view).onChange({ checked: value }) },
+    flush() { const fns = [...pending]; pending.clear(); return Promise.all(fns.map(fn => fn())) },
+    render(props = {}) { return slots.advice.render(view, { sessionId: input.session?.id, ...props }) ?? [] },
+  }
+}
+
+test('composer debounces, offers one tip, updates on settings and respects dismissal and the global switch', async t => {
+  const h = await desktop(t)
+  h.write('Исправь'); h.write('Исправь опечатку'); h.write('Исправь опечатку в меню')
+  assert.equal(h.pending.size, 1); assert.equal(h.server.calls.length, 0)
+  await h.flush()
+  assert.equal(h.render().filter(x => x.text === 'Совет: Fast').length, 1)
+  assert.ok(h.render({ server: 'sidecar' }).length)
+  assert.deepEqual(h.render({ server: 'remote' }), [])
+  assert.deepEqual(h.render({ sessionId: 'other' }), [])
+  h.write('Исправь опечатку в меню.'); await h.flush(); assert.equal(h.server.calls.length, 1)
+  h.render().find(x => x.key === 'acc-advice-open').onPress()
+  assert.deepEqual(h.input.open, ['details']); assert.ok(h.server.calls.every(c => c.method === 'state'))
+  h.server.plugins.accelerator.mode = 'fast'
+  h.events.get('rpc.accelerator.changed').Fire({ serverId: 'local', data: { sessionID: '' } }); await h.flush()
+  assert.deepEqual(h.render(), [])
+  h.write('Подготовь релиз'); await h.flush()
+  h.render().find(x => x.key === 'acc-advice-dismiss').onPress()
+  h.write('Подготовь релиз сегодня'); assert.equal(h.pending.size, 0); assert.deepEqual(h.render(), [])
+  h.write(''); h.write('Подготовь релиз'); await h.flush(); assert.equal(h.render()[1].text, 'Совет: Maximum')
+  h.set(false); h.write('Сделай сайт под ключ'); assert.equal(h.pending.size, 0); assert.deepEqual(h.render(), [])
+  h.set(true); await h.flush(); assert.ok(h.render().some(x => x.text === 'Совет: AutoPilot'))
+  h.composer.Submitted.Fire(); assert.deepEqual(h.render(), [])
+})
+
+test('an explicit Swarm request only reminds the user while the switch is off', async t => {
+  const h = await desktop(t)
+  Object.assign(h.server.plugins.accelerator, { quiet: true, mode: 'fast' })
+  h.write('Используй сварм'); await h.flush()
+  assert.ok(h.render().some(x => x.text === 'Совет: Swarm выключен'))
+  assert.ok(!h.render().some(x => x.key === 'acc-advice-open'))
+  h.server.plugins.swarm.enabled = true
+  h.events.get('rpc.swarm.changed').Fire({ serverId: 'local', data: { data: { sessionID: 'root' } } })
+  await h.flush(); assert.deepEqual(h.render(), [])
+  assert.deepEqual(h.server.calls.map(c => [c.plugin, c.method, c.input]), Array(2).fill(['swarm', 'state', { sessionID: 'root' }]))
+  assert.equal(h.input.text, 'Используй сварм')
+})
+
+test('ignores late replies after changing drafts, submitting, losing access or switching agents', async t => {
+  const h = await desktop(t)
+  h.input.session = null
+  const late = Promise.withResolvers()
+  h.server.RpcAsync = () => late.promise
+  h.write('Подготовь релиз'); const first = h.flush()
+  h.input.tab = 'b'; h.input.text = ''; h.Tabs.Changed.Fire()
+  late.resolve({ ok: true, json: { ...defaults, sessionID: '' } }); await first
+  assert.deepEqual(h.render(), [])
+  h.input.session = h.session; h.session.agent = 'plan'; h.write('Сделай фронт и бэк'); assert.equal(h.pending.size, 0)
+  h.session.agent = 'build'; h.session.parentId = 'parent'; h.write('Подготовь релиз'); assert.equal(h.pending.size, 0)
+  delete h.session.parentId; h.input.delivery = 'steer'; h.write('Подготовь релиз'); assert.equal(h.pending.size, 0)
+  h.input.delivery = 'send'; h.session.busy = true; h.write('Подготовь релиз'); assert.equal(h.pending.size, 0)
+  h.server.RpcAsync = async () => { throw Error('offline') }
+  h.session.busy = false; h.Sessions.Changed.Fire(h.session); await h.flush(); assert.deepEqual(h.render(), [])
+  const submitted = Promise.withResolvers()
+  h.server.RpcAsync = () => submitted.promise
+  h.write('Подготовь релиз'); const second = h.flush(); h.composer.Submitted.Fire()
+  submitted.resolve({ ok: true, json: { ...defaults, sessionID: 'root' } }); await second
+  assert.deepEqual(h.render(), [])
+})
+
+test('stale actions and pending results cannot follow edits, disconnects or opt-outs', async t => {
+  const h = await desktop(t)
+  h.write('Подготовь релиз'); await h.flush()
+  const buttons = h.render().filter(x => x.onPress)
+  assert.equal(buttons.length, 2)
+  h.write('Покажи активные чаты')
+  for (const b of buttons) b.onPress()
+  assert.deepEqual(h.input.open, [])
+  await h.flush(); assert.ok(h.render().some(x => x.text === 'Совет: Mission Control'))
+  h.server.Connected.Fire(false); assert.deepEqual(h.render(), []); assert.equal(h.pending.size, 0)
+  h.server.Connected.Fire(true); await h.flush(); assert.ok(h.render().length)
+  h.write('Подготовь релиз' + 'x'.repeat(4000)); assert.equal(h.pending.size, 0); assert.deepEqual(h.render(), [])
+  const pending = Promise.withResolvers()
+  h.server.RpcAsync = () => pending.promise
+  h.write('Подготовь релиз'); const first = h.flush()
+  h.set(false)
+  pending.resolve({ ok: true, json: { ...defaults, sessionID: 'root' } }); await first
+  h.set(true); assert.deepEqual(h.render(), [])
+  h.write('Без советов'); await h.flush(); assert.deepEqual(h.render(), [])
+})
+
+test('narrow composer only opens available overview panels on explicit click', async t => {
+  const h = await desktop(t)
+  h.input.narrow = true; h.write('Сколько токенов ушло?'); await h.flush()
+  assert.equal(h.render()[0].text, 'Совет: Token Meter'); assert.deepEqual(h.input.open, [])
+  h.render().find(x => x.key === 'acc-advice-open').onPress()
+  assert.deepEqual(h.input.open, ['token-meter.overview']); assert.deepEqual(h.render(), [])
+  h.write(''); h.contracts.get('mission-control.overview').active = false
+  h.write('Покажи активные чаты'); await h.flush(); assert.deepEqual(h.render(), [])
+  assert.deepEqual(h.server.calls, [])
+})

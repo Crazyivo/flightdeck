@@ -24,9 +24,13 @@ FlightDeck объединяет пять плагинов для **OpenCode Desk
 
 ## Как пользоваться
 
-### Accelerator · 0.3.1
+### Accelerator · 0.4.0
 
 Нажмите **Accelerator** рядом с выбором модели. Режим сохраняется для папки проекта и применяется со следующей задачи в **Build** или **AutoPilot**. Включать Swarm для работы Accelerator необязательно.
+
+**Советы перед отправкой.** Через 0,4 секунды после паузы при вводе Accelerator может показать одну рекомендацию с пояснением над полем ввода. Например, для независимых частей задачи он предложит Swarm, для поиска и исправления сбоя с повторной проверкой — AutoPilot, а для подготовки релиза — Maximum. Если в прошлом задании не нашлось команд проверки, совет может напомнить открыть папку самого проекта. Папка и настройки автоматически не меняются. Кнопка «Настройки» открывает соответствующий раздел Accelerator. Крестик скрывает совет до очистки поля, отправки или смены вкладки. Отключить советы во всех окнах можно в **Настройки → Расширения → Плагины → Accelerator → Советы перед отправкой**.
+
+Советы работают с любой моделью в основном чате Build или AutoPilot в Desktop. Это локальные правила для русских и английских фраз: они могут пропустить задачу или неверно понять её. Учитывается текст до 4 000 символов, без вложений и блоков кода. Во время выполнения задачи советы скрыты. Для проверки текущих настроек плагин запрашивает состояние у сервера OpenCode. Советник не сохраняет черновик, не передаёт его на сервер и не вызывает модель. Выбор и запуск Swarm или AutoPilot остаются за вами.
 
 - **Fast**: одна основная проверка после изменения кода, до одного активного исполнителя Swarm.
 - **Balanced** (по умолчанию): тесты, проверка типов и сборка, если доступны. До трёх исполнителей одновременно.
@@ -69,7 +73,9 @@ FlightDeck объединяет пять плагинов для **OpenCode Desk
 
 ### Swarm · 0.4.0
 
-Включите переключатель **Swarm** в чате. Для независимых частей задачи координатор может привлечь до девяти исполнителей на модели текущего чата. На карте видны роли и связи, на доске — сообщения. Каждый исполнитель расходует дополнительные токены. Поручения и сообщения на доске видны команде.
+Включите переключатель **Swarm** в чате до отправки задачи. Если написать «Используй сварм» при выключенном переключателе, советник Accelerator напомнит включить его. Сам текст запроса не запускает команду.
+
+Для независимых частей задачи координатор может привлечь до девяти исполнителей на модели текущего чата. Простые задачи он может выполнить сам. На карте видны роли и связи, на доске — сообщения. Каждый исполнитель расходует дополнительные токены. Поручения и сообщения на доске видны команде.
 
 На задачу зарезервировано до 9 первых запусков и 18 повторных, максимум 5 запусков на исполнителя. На доску можно отправить до 80 сообщений. Бюджет AutoPilot действует отдельно и может закончиться раньше.
 
@@ -134,6 +140,8 @@ FlightDeck brings five community plugins to OpenCode Desktop: project indexing a
 Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightdeck/releases/latest), extract it, let active tasks finish and run `Install.bat` as a regular user. Review permissions in **Settings → Extensions → Plugins**. If scripts are blocked, copy the desired directories from `plugins` into `%USERPROFILE%\.config\opencode\plugins` or `%XDG_CONFIG_HOME%\opencode\plugins`. Keep the extracted release for `Uninstall.bat`.
 
 Open **Accelerator** beside the model selector to choose Fast, Balanced (default) or Maximum. Project notes and suggested file paths are included in model context. Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers and the Maximum reviewer use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
+
+Desktop can suggest one setting or plugin while you type in Build or AutoPilot. The advisor uses local Russian and English phrase matching. It never sends your draft to the server or changes settings. Disable it under **Settings → Extensions → Plugins → Accelerator → Советы перед отправкой**.
 
 ## Creators
 

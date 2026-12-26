@@ -1,10 +1,9 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import { gauge, panel } from "./view"
+import { advice, gauge, panel } from "./view"
 import type { State } from "./view"
-
-type Target = { server: string; directory: string; sessionID: string }
-const same = (a?: Target, b?: Target) => a?.server === b?.server && a?.directory === b?.directory && a?.sessionID === b?.sessionID
+import { same, watchAdvisor } from "./advisor"
+import type { Target } from "./advisor"
 
 export default plugin.defineWindow(ctx => {
   const Sessions = ctx.GetService("Sessions"), Composer = ctx.GetService("Composer"), Tabs = ctx.GetService("Tabs")
@@ -69,6 +68,37 @@ export default plugin.defineWindow(ctx => {
     Popover.Toggle({ id: "details", anchorKey: "acc-open", triggerKey: "acc-open", side: "top", align: "start", gap: 7 })
     sync()
   }
+  const advisor = watchAdvisor(ctx, target), contracts = ctx.GetService("Contracts")
+  const meter = contracts.Use<{ open(): void }>("token-meter.overview")
+  const mission = contracts.Use<{ open(): void }>("mission-control.overview")
+  ctx.AddSlot({ id: "advice", at: "composer.before", order: 2, render(view, props) {
+    const version = advisor.changed.Version(), tip = advisor.current(), t = target()
+    if (!tip || !t || t.sessionID !== (props.sessionId ?? "") || props.directory && props.directory !== t.directory) return null
+    // Desktop 2.6 reports the built-in server as "sidecar" in the slot and
+    // "local" in Sessions/Tabs. Use the routed server key for all requests.
+    if (props.server && props.server !== t.server && !(props.server === "sidecar" && t.server === "local")) return null
+    const link = tip === "meter" ? meter : tip === "mission" ? mission : undefined
+    if (link && link.State() !== "active") return null
+    const settings = !link && !["swarm", "swarmOff", "autopilot", "folder"].includes(tip)
+    const narrow = Layout.Narrow()
+    return view.Memo("advice", `${version}:${tip}:${t.server}:${t.directory}:${t.sessionID}:${narrow}:${view.dark}`, () =>
+      advice(view, tip, narrow, settings ? "Настройки" : link ? "Открыть" : "", () => {
+        if (!advisor.matches(t, tip)) return
+        if (link) { link.Get()?.open(); advisor.dismiss(); return }
+        route(); memory = tip === "paths" || tip === "index"; confirming = false
+        Popover.Open({ id: "details", anchorKey: "acc-open", triggerKey: "acc-open", side: "top", align: "start", gap: 7 })
+        sync()
+      }, () => { if (advisor.matches(t, tip)) advisor.dismiss() }))
+  } })
+  meter.Changed.Connect(() => advisor.changed.Fire())
+  mission.Changed.Connect(() => advisor.changed.Fire())
+  ctx.AddSetting({ id: "task-advice", title: "Советы перед отправкой", description: "Подсказывать режим Accelerator или плагин по тексту задачи. Черновик обрабатывается локально.",
+    render(view) {
+      const value = advisor.enabled
+      return view.Memo("task-advice", `${value.Version()}:${view.dark}`, () => ui.switch({ key: "acc-advice", label: "Советы перед отправкой",
+        checked: value.Get(), onChange: e => { if (typeof e.checked === "boolean") value.Set(e.checked) } }))
+    },
+  })
   editor.Changed.Connect(text => { dirty = text !== (state?.note ?? ""); confirming = false; changed.Fire() })
   ctx.AddSlot({ id: "mode", at: "composer.toolbar", order: 2, render(view) {
     if (Sessions.Routed()?.parentId) return null

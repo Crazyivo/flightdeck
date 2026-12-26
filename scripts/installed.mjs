@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Host } from '@opencode/plugin/host'
 import { exercise } from './flow.mjs'
 
@@ -33,5 +33,7 @@ for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token
   plugins.push(plugin)
 }
 console.log('PASS: OpenCode resolved five GUI manifests and three server plugins from the installed package')
-await exercise(plugins)
+const advisor = await import(pathToFileURL(path.join(root, 'accelerator', 'gui', 'advisor.ts')))
+await exercise(plugins, advisor)
+console.log('PASS: installed advisor checked real plugin state before and after enabling Swarm and Maximum')
 console.log('PASS: installed plugins shared a simulated AutoPilot turn, token budget and independent review in quiet mode')
