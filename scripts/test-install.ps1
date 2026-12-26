@@ -47,7 +47,7 @@ try {
     [IO.Directory]::Move((Join-Path $root 'token-meter'), (Join-Path $root 'unrelated'))
     & $installer Install
     & $installer Install
-    Assert-Package $pack 38
+    Assert-Package $pack 45
     node (Join-Path $PSScriptRoot 'installed.mjs') $root
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve installed plugins' }
     $changed = Join-Path $root 'token-meter\metrics.ts'
@@ -65,6 +65,7 @@ try {
             '6e802a9a7c954c7f1d183b2ab99c043e0e17991d6020f96a34a9ab08ed50817d' { $from = '0.4.1'; $count = 37 }
             'b9fb977d25b6e61d6a1f181c6690eede093b077fd4c16c4d2db0602c77a8cc91' { $from = '0.5.0'; $count = 38 }
             '6a8c3cfb946bfe1bccc4e2a914f31a68b8298d402dda0769e4757015fcfa5808' { $from = '0.5.1'; $count = 38 }
+            '28c2da5044f5ed3568876bd1466981b9391a7de4845609fcf116511fe4ab9956' { $from = '0.5.2'; $count = 38 }
             default { throw 'Unknown previous release archive' }
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)
@@ -76,12 +77,19 @@ try {
         [void][IO.Directory]::CreateDirectory($vector)
         [IO.File]::WriteAllText((Join-Path $vector 'server.js'), 'existing')
         & $oldInstaller Install
-        Expect-Conflict Install
-        Assert-Package $old $count
-        & $oldInstaller Uninstall
-        & $installer Install
-        Assert-Package $pack 38
+        if ($from -eq '0.5.2') {
+            # All five previous plugins must match byte for byte. Only Cortex is new.
+            & $installer Install
+            Assert-Package $old $count
+        } else {
+            Expect-Conflict Install
+            Assert-Package $old $count
+            & $oldInstaller Uninstall
+            & $installer Install
+        }
+        Assert-Package $pack 45
         & $installer Uninstall
+        if (Test-Path -LiteralPath (Join-Path $root 'cortex')) { throw 'Cortex still installed' }
         & $oldInstaller Install
         Assert-Package $old $count
         & $oldInstaller Uninstall
@@ -94,7 +102,7 @@ try {
     & $installer Install
     if (!(Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.config\opencode\plugins\mission-control\plugin.toml'))) { throw 'Wrong default path' }
     & $installer Uninstall
-    Write-Host 'PASS: checksum, paths, 38 files, server imports, conflicts, repeated install/removal, unrelated plugins'
+    Write-Host 'PASS: checksum, paths, 45 files, server imports, conflicts, repeated install/removal, unrelated plugins'
 } finally {
     $env:XDG_CONFIG_HOME = $beforeConfig
     $env:USERPROFILE = $beforeHome

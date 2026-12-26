@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][ValidateSet('Install','Uninstall')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'plugins'
-$names = 'accelerator','autopilot','swarm','mission-control','token-meter'
+$names = 'accelerator','autopilot','swarm','mission-control','token-meter','cortex'
 # Preserve the original marker so FlightDeck recognises v0.1.0 installs.
 $marker = '.opencode-plugin-pack'
 $config = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
@@ -43,7 +43,7 @@ foreach ($name in $names) {
     $src = Join-Path $source $name
     $dest = Join-Path $root $name
     $expected = File-Map $src
-    $manifest = if ($name -in 'accelerator','autopilot','swarm') { 'gui\plugin.toml' } else { 'plugin.toml' }
+    $manifest = if ($name -in 'accelerator','autopilot','swarm','cortex') { 'gui\plugin.toml' } else { 'plugin.toml' }
     if (!$expected[$manifest] -or $expected.ContainsKey($marker)) { throw "Invalid package: $src" }
     if (!(Test-Path -LiteralPath $dest)) {
         if ($Action -eq 'Install') { $pending += $name }

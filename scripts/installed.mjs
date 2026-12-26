@@ -9,7 +9,7 @@ import { exercise } from './flow.mjs'
 const root = process.argv[2]
 assert(root && path.isAbsolute(root))
 const plugins = []
-for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token-meter']) {
+for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token-meter', 'cortex']) {
   const directory = path.join(root, id)
   const entry = Host.resolve({ directory })
   assert.equal(entry.guiError, undefined, entry.guiError)
@@ -32,7 +32,7 @@ for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token
   assert.equal(typeof plugin.setup, 'function')
   plugins.push(plugin)
 }
-console.log('PASS: OpenCode resolved five GUI manifests and three server plugins from the installed package')
+console.log('PASS: OpenCode resolved six GUI manifests and four server plugins from the installed package')
 const advisor = await import(pathToFileURL(path.join(root, 'accelerator', 'gui', 'advisor.ts')))
 await exercise(plugins, advisor)
 console.log('PASS: installed advisor checked real plugin state before and after enabling Swarm and Maximum')

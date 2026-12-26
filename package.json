@@ -1,6 +1,6 @@
 {
   "name": "flightdeck",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
@@ -8,7 +8,7 @@
     "test": "node --test",
     "benchmark": "node scripts/benchmark.mjs",
     "typecheck": "tsc --noEmit",
-    "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/context.js && node --check accelerator/insights.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/server.js && npm run typecheck"
+    "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/context.js && node --check accelerator/insights.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/server.js && node --check cortex/memory.js && node --check cortex/server.js && npm run typecheck"
   },
   "devDependencies": {
     "@opencode/ai": "2.6.7",

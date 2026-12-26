@@ -1,0 +1,7 @@
+id = "cortex"
+name = "Cortex"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Память решений по подпроектам. Выбери подпроект в чате, чтобы передавать записи модели и разрешить автосохранение."
+capabilities = ["server-rpc"]

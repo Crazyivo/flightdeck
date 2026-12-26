@@ -2,7 +2,7 @@
 
 *Plan. Execute. Coordinate. Monitor.*
 
-FlightDeck объединяет пять плагинов для **OpenCode Desktop** с русским интерфейсом. В чате можно выбрать режим проверки, сохранить заметку о проекте, распределить работу между агентами и следить за временем и расходом токенов.
+FlightDeck объединяет шесть плагинов для **OpenCode Desktop** с русским интерфейсом. В чате можно выбрать режим проверки, сохранить решения для других чатов, распределить работу между агентами и следить за временем и расходом токенов.
 
 **[Последний опубликованный выпуск для Windows](https://github.com/Crazyivo/flightdeck/releases/latest)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start) · [Creators](#creators)
 
@@ -20,9 +20,19 @@ FlightDeck объединяет пять плагинов для **OpenCode Desk
 
 Установщик работает локально. Он не изменяет `opencode.json`, раскладку, модели и аккаунты. Если в профиле уже есть одноимённые папки с другим содержимым, установка остановится до копирования.
 
-**Установка вручную.** Если Windows блокирует сценарий или нужен один плагин, скопируйте выбранные папки из `plugins` распакованного выпуска в `%USERPROFILE%\.config\opencode\plugins`. При заданном `XDG_CONFIG_HOME` путь — `%XDG_CONFIG_HOME%\opencode\plugins`. Проверьте, что в этом каталоге лежат сами папки `accelerator`, `autopilot`, `swarm`, `mission-control`, `token-meter`, без дополнительного уровня `plugins`. Настройки безопасности Windows менять не нужно.
+**Установка вручную.** Если Windows блокирует сценарий или нужен один плагин, скопируйте выбранные папки из `plugins` распакованного выпуска в `%USERPROFILE%\.config\opencode\plugins`. При заданном `XDG_CONFIG_HOME` путь — `%XDG_CONFIG_HOME%\opencode\plugins`. Проверьте, что в этом каталоге лежат сами папки `accelerator`, `autopilot`, `swarm`, `mission-control`, `token-meter`, `cortex`, без дополнительного уровня `plugins`. Настройки безопасности Windows менять не нужно.
 
 ## Как пользоваться
+
+### Cortex · 0.1.0
+
+1. Откройте **Cortex** в боковом меню или выберите команду **Cortex: память подпроекта**. Создайте подпроект, например «Сайт». В новой вкладке без сессии Cortex откроет чат с выбранной моделью. Текст и вложения останутся в исходном черновике.
+2. Работайте в **Build** или **AutoPilot**. Со следующей задачи основной агент получает решения выбранного подпроекта. Он сам решает, когда вызвать `cortex_save`, чтобы запомнить договорённость или проверенное исправление. Автозапись зависит от поддержки инструментов моделью и разрешений OpenCode. Сам Cortex не вызывает отдельную модель.
+3. В другом чате той же папки выберите «Сайт», чтобы продолжить с этой памятью. Для отдельной темы создайте «Бот». До выбора память отключена. При смене подпроекта история текущего чата остаётся доступной модели. Для изоляции тем используйте разные чаты.
+
+В панели можно добавлять, исправлять и удалять записи. Правки видны во всех чатах этого подпроекта. Агент может только добавлять записи. **Автозапись в этом чате** можно выключить, сохранив чтение. **Отключить** прекращает и чтение, и запись в этом чате. После переключения подпроекта или включения автозаписи начните следующую задачу. Архивация, перенос или удаление чата снимают его привязку при получении события сервером. Пустой подпроект можно удалить, отключив его в остальных чатах.
+
+В папке может быть до 20 подпроектов, в каждом до 32 записей по 280 символов. Агент добавляет до трёх за задачу. Для контекста Cortex отбирает до шести решений по совпадению слов с последним запросом, при равенстве — более свежие. Полный список доступен в панели. Заметка Accelerator по-прежнему общая для всей папки.
 
 ### Accelerator · 0.4.2
 
@@ -103,12 +113,15 @@ Swarm останавливает исполнителя через **5 мину�
 
 ## Доступ и данные
 
-- Accelerator, AutoPilot и Swarm используют серверные модули и `server-rpc`. AutoPilot наследует правила Build. Плагины могут инициировать работу модели и инструментов в пределах разрешений OpenCode.
+- Accelerator, AutoPilot, Swarm и Cortex используют серверные модули и `server-rpc`. AutoPilot наследует правила Build. Плагины могут инициировать работу модели и инструментов в пределах разрешений OpenCode.
+- Cortex хранит имена подпроектов, записи, время, источник и привязки чатов в хранилище плагина на сервере OpenCode. Название и отобранные решения передаются провайдеру в контексте основного чата и расходуют токены. Cortex не добавляет их напрямую исполнителям Swarm и в Plan. Проверяйте записи: агент может ошибиться, а фильтры обнаруживают только часть секретов. Удаление записи не меняет прошлые сообщения, вызовы инструментов и уже отправленные запросы. Установщик не очищает данные плагина.
 - Accelerator работает на сервере OpenCode, читает имена файлов, `.gitignore` и корневой `package.json`, проверяет метаданные открытых файлов. Индекс остаётся в памяти сервера. Заметка и выбранные относительные пути попадают в контекст модели и исполнителей. Координатор также получает подходящие объявления и диагностику. Не добавляйте в заметку секреты. Отдельный ключ API не требуется.
 - Mission Control запрашивает `server-write` для остановки сессии. Token Meter читает статистику и данные шагов через OpenCode.
 - Подписки и ключи в комплект не входят. Запросы и контекст обрабатывает выбранный вами провайдер. Не передавайте агентам секреты и проверяйте запросы разрешений.
 
 ## Обновление и удаление
+
+**С 0.5.2 до 0.6.0:** если установили полный пакет через `Install.bat` и не меняли его файлы, запустите `Install.bat` новой версии после завершения задач. Он добавит Cortex и сохранит остальные пять плагинов. Если установщик обнаружит конфликт, он остановится до копирования.
 
 При переходе с 0.1.x обновите AutoPilot и Swarm вместе с Accelerator, чтобы работали общие проверки и ограничения параллелизма. Обновление само по себе не возобновляет прерванное задание.
 
@@ -139,7 +152,7 @@ npm run benchmark
 
 ## English quick start
 
-FlightDeck brings five community plugins to OpenCode Desktop: project indexing and memory, task planning and verification, parallel agents, session management and token usage. You may freely download, install and use FlightDeck. The plugin UI is in Russian. Target: OpenCode Desktop 2.6.7 on Windows x64.
+FlightDeck brings six community plugins to OpenCode Desktop: project indexing, subproject memory, task planning and verification, parallel agents, session management and token usage. You may freely download, install and use FlightDeck. The plugin UI is in Russian. Target: OpenCode Desktop 2.6.7 on Windows x64.
 
 [FlightDeck Vector](https://github.com/Crazyivo/flightdeck-vector) is a separate download for searching public sources and reading documentation in OpenCode Desktop or an MCP client.
 
@@ -148,6 +161,8 @@ Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightd
 Open **Accelerator** beside the model selector to choose Fast, Balanced (default) or Maximum for the current chat and its Swarm team. Changes apply on the next task. After upgrading from 0.5.1 or earlier, select Fast or Maximum again in the relevant chats. Changing a draft's mode opens a new chat and copies the text; attachments stay in the original draft. Project notes and suggested file paths are included in model context. Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers and the Maximum reviewer use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
 
 Desktop can suggest one setting or plugin while you type in Build or AutoPilot. The advisor uses local Russian and English phrase matching. It never sends your draft to the server or changes settings. In an idle Build chat, type “Build a website from scratch” and pause to see the AutoPilot suggestion when available. Check the status or disable suggestions for all windows under **Accelerator → Советы перед отправкой**.
+
+Open **Cortex** in the sidebar, create a subproject and select it in other chats in the same directory to share decisions. Selection enables automatic saving for Build and AutoPilot. The main agent decides when to append a note with `cortex_save`. Review, edit or delete notes in the panel. Turn off automatic saving for read-only access or disconnect the chat. The OpenCode server stores notes; the configured model provider receives the subproject name and up to six notes. Avoid secrets. Switching subprojects or deleting notes leaves existing chat history intact.
 
 ## Creators
 

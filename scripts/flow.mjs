@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 
-// Exercise the advisor and three server modules from source and from the installed ZIP.
+// Exercise the advisor and four server modules from source and from the installed ZIP.
 // The host supplies deterministic session events and shell receipts. No model,
 // external commands, network, user profile or persistent storage are needed.
 export async function exercise(plugins, advisor) {
@@ -19,7 +19,7 @@ export async function exercise(plugins, advisor) {
     [name, async arg => api[id][name](arg)])), {
     register({ id }, methods) { api[id] = methods; return { events: { emit: async () => {} } } },
   })
-  let seq = 0
+  let seq = 0, epoch = Date.now()
   const host = {
     location, rpc, permission: { hook, assert: async () => {} },
     agent: {
@@ -34,7 +34,7 @@ export async function exercise(plugins, advisor) {
       hook, get: async ({ sessionID }) => sessions.get(sessionID),
       async create(input) {
         const id = `s${sessions.size}`
-        const s = { ...input, id, time: { busy: 100 }, tokens: { input: 0 }, messages: [] }
+        const s = { ...input, id, time: { busy: epoch + 100 }, tokens: { input: 0 }, messages: [] }
         sessions.set(id, s)
         return s
       },
@@ -60,7 +60,7 @@ export async function exercise(plugins, advisor) {
   async function invoke(sessionID, tool, input, result) {
     const event = { sessionID, agent, tool, input, id: `call${++seq}` }
     await emit('execute.before', event)
-    if (tools[tool]) result = await tools[tool].execute(input, { sessionID, signal: AbortSignal.timeout(3000) })
+    if (tools[tool]) result = await tools[tool].execute(input, { sessionID, agent, signal: AbortSignal.timeout(3000) })
     else if (tool === 'read') result = { content: await readFile(path.join(directory, input.path), 'utf8') }
     else if (tool === 'write') await writeFile(path.join(directory, input.path), input.content)
     await emit('execute.after', { ...event, status: 'completed', result })
@@ -69,8 +69,8 @@ export async function exercise(plugins, advisor) {
   async function charge(sessionID, input) {
     const s = sessions.get(sessionID)
     s.tokens = { input: s.tokens.input + input }
-    events.emit('event', { type: 'session.usage.updated', created: 120, data: { sessionID, tokens: s.tokens } })
-    events.emit('event', { type: 'session.step.ended', created: 121, data: { sessionID, assistantMessageID: `msg${++seq}`, tokens: { input } } })
+    events.emit('event', { type: 'session.usage.updated', created: epoch + 120, data: { sessionID, tokens: s.tokens } })
+    events.emit('event', { type: 'session.step.ended', created: epoch + 121, data: { sessionID, assistantMessageID: `msg${++seq}`, tokens: { input } } })
     await tick()
   }
   try {
@@ -105,6 +105,12 @@ export async function exercise(plugins, advisor) {
     await api.accelerator.configure({ sessionID, mode: 'maximum' })
     const other = await api.accelerator.start({ agent, model, mode: 'fast' })
     const fast = { sessionID: other.sessionID }
+    const memory = await api.cortex.change({ ...owner, revision: 0, op: 'create', text: 'Storefront' })
+    assert.ok(memory.space)
+    await api.cortex.change({ ...owner, revision: memory.revision, op: 'add', space: memory.space, text: 'Prices use cents.' })
+    // Place the fixture's deterministic first turn after the binding timestamp.
+    epoch = Date.now()
+    for (const s of sessions.values()) s.time.busy = epoch + 100
     assert.equal((await api.swarm.state(fast)).enabled, false)
     await api.swarm.change({ ...fast, op: 'enable' })
     assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 6 })
@@ -120,7 +126,7 @@ export async function exercise(plugins, advisor) {
     await emit('title', owner)
     await context(sessionID, request, [], async () => {
       const tokens = sessions.get(sessionID).tokens = { input: 12 }
-      events.emit('event', { type: 'session.usage.updated', created: 105, data: { sessionID, tokens } })
+      events.emit('event', { type: 'session.usage.updated', created: epoch + 105, data: { sessionID, tokens } })
       await tick()
     })
     assert.equal((await api.autopilot.state(owner)).run.used, 12)
@@ -133,6 +139,10 @@ export async function exercise(plugins, advisor) {
         { role: 'tool', content: [{ type: 'tool-result', name: 'read', id, result: { type: 'text', value: body } }] })
     }
     const sent = await context(sessionID, request, messages)
+    assert.ok(sent.tools.cortex_save)
+    assert.ok(sent.system.some(p => p.text.includes('Prices use cents.')))
+    await call('cortex_save', { text: 'Use integer arithmetic.' })
+    assert.equal((await api.cortex.state(owner)).notes.length, 2)
     assert.match(sent.messages.at(-1).content[0].result.value, /Identical read/)
     assert.equal(messages.at(-1).content[0].result.value, body)
     await charge(sessionID, 100)
@@ -144,7 +154,8 @@ export async function exercise(plugins, advisor) {
     // Leave a second team's queue active during the Maximum review. Both
     // coordinators have the same model, agent, provider and project directory.
     await emit('prompt', fast)
-    await context(fast.sessionID, 'Read the modules')
+    const unrelated = await context(fast.sessionID, 'Read the modules')
+    assert.ok(!unrelated.tools.cortex_save && !unrelated.system.some(p => p.text.includes('Storefront')))
     await invoke(fast.sessionID, 'autopilot', { action: 'plan', plan: ['Read modules'] })
     await invoke(fast.sessionID, 'swarm', { action: 'add', tasks: ['cart', 'tax'].map(name =>
       ({ name, role: 'Read', focus: name, brief: `Inspect ${name}.js` })) })
@@ -155,6 +166,7 @@ export async function exercise(plugins, advisor) {
     const first = sessions.get(queued.people[0].sessionID)
     assert.equal(first.metadata.swarmOwner, fast.sessionID)
     const work = await context(first.id, first.messages.at(-1).text)
+    assert.ok(!work.tools.cortex_save && !work.system.some(p => p.text.includes('Storefront')))
     assert(work.system.some(part => part.text.includes('Accelerator fast:')))
     await api.accelerator.configure({ ...fast, mode: 'balanced', quiet: true })
     assert.equal((await api.accelerator.state({ sessionID: first.id })).mode, 'fast')
@@ -180,7 +192,7 @@ export async function exercise(plugins, advisor) {
       if (files.length === 1) await assert.rejects(pass(), /одобрение/)
     }
     await pass()
-    events.emit('event', { type: 'session.execution.succeeded', created: 250, data: owner })
+    events.emit('event', { type: 'session.execution.succeeded', created: epoch + 250, data: owner })
     await tick()
     assert.equal((await api.swarm.state(fast)).people[0].state, 'working')
     for (const name of ['cart', 'tax']) {
@@ -190,7 +202,7 @@ export async function exercise(plugins, advisor) {
       worker.reply.resolve(); await tick()
     }
     assert.deepEqual((await api.swarm.state(fast)).people.map(p => p.state), ['done', 'done'])
-    events.emit('event', { type: 'session.execution.interrupted', created: 260, data: fast })
+    events.emit('event', { type: 'session.execution.interrupted', created: epoch + 260, data: fast })
     await tick()
     assert.deepEqual(await api.accelerator.policy(fast), { mode: 'balanced', parallel: 1 })
     assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 6 })
@@ -206,7 +218,7 @@ export async function exercise(plugins, advisor) {
     // The same chat starts with its previous cumulative total. Compaction alone
     // can spend a small new budget before the first primary request is built.
     const chat = sessions.get(sessionID)
-    chat.time = { idle: 250, busy: 300 }
+    chat.time = { idle: epoch + 250, busy: epoch + 300 }
     await api.autopilot.budget({ preset: 'custom', tokens: 9 })
     await emit('prompt', owner)
     await emit('compaction', owner)
@@ -214,9 +226,9 @@ export async function exercise(plugins, advisor) {
     const limited = await context(sessionID, 'Проверь расчёт')
     assert.deepEqual(Object.keys(limited.tools), [])
     for (const created of [305, 306]) {
-      events.emit('event', { type: 'session.usage.updated', created, data: { sessionID, tokens: chat.tokens } })
+      events.emit('event', { type: 'session.usage.updated', created: epoch + created, data: { sessionID, tokens: chat.tokens } })
     }
-    events.emit('event', { type: 'session.execution.interrupted', created: 310, data: owner })
+    events.emit('event', { type: 'session.execution.interrupted', created: epoch + 310, data: owner })
     await tick()
     assert.deepEqual(interrupts, [{ sessionID, resume: false }])
     const second = (await api.autopilot.state(owner)).run
