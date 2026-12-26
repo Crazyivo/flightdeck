@@ -105,16 +105,18 @@ export default plugin.defineWindow(ctx => {
     const press = view.Handler(open), narrow = Layout.Narrow()
     // The host replaces the root slot key. Keep the popover anchor inside it.
     return view.Memo("launcher", `${narrow}:${view.dark}`, () => ui.row({ align: "center" }, [ui.frame({ key: "acc-open", role: "button", label: "Accelerator", help: "Режим, проверки и память проекта", radius: 6,
-      hover: "surface-hover", press: "surface-press", direction: "row", h: 26, px: 5, gap: 5, align: "center", focusable: true,
+      hover: "surface-hover", press: "surface-press", cursor: "pointer", direction: "row", h: 26, px: 5, gap: 5, align: "center", focusable: true,
       keys: ["Space", "Enter"], onKey: press, onPress: press }, [gauge(17),
       !narrow && ui.text("Accelerator", { size: 12, color: "text-base", weight: "medium" }),
     ])]))
   } })
   ctx.AddPopover({ id: "details", title: "Accelerator", width: 378, render(view) {
     const width = Layout.Narrow() ? 310 : 378
-    const version = `${changed.Version()}:${editor.Version()}:${width}:${view.dark}`
+    const adviceHint = advisor.hint(), adviceEnabled = advisor.enabled.Get()
+    const version = `${changed.Version()}:${editor.Version()}:${width}:${view.dark}:${adviceEnabled}:${adviceHint}`
     return view.Memo("details", version, () => panel(view, width, state, {
       editor, saving, error, memory, confirming,
+      adviceHint, adviceEnabled, setAdvice: on => advisor.enabled.Set(on),
       page: on => { memory = on; confirming = false; changed.Fire() },
       select: mode => sync("configure", { mode }),
       suggest: suggestions => { confirming = false; sync("configure", { suggestions }) },

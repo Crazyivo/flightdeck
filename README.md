@@ -24,11 +24,13 @@ FlightDeck объединяет пять плагинов для **OpenCode Desk
 
 ## Как пользоваться
 
-### Accelerator · 0.4.0
+### Accelerator · 0.4.1
 
 Нажмите **Accelerator** рядом с выбором модели. Режим сохраняется для папки проекта и применяется со следующей задачи в **Build** или **AutoPilot**. Включать Swarm для работы Accelerator необязательно.
 
-**Советы перед отправкой.** Через 0,4 секунды после паузы при вводе Accelerator может показать одну рекомендацию с пояснением над полем ввода. Например, для независимых частей задачи он предложит Swarm, для поиска и исправления сбоя с повторной проверкой — AutoPilot, а для подготовки релиза — Maximum. Если в прошлом задании не нашлось команд проверки, совет может напомнить открыть папку самого проекта. Папка и настройки автоматически не меняются. Кнопка «Настройки» открывает соответствующий раздел Accelerator. Крестик скрывает совет до очистки поля, отправки или смены вкладки. Отключить советы во всех окнах можно в **Настройки → Расширения → Плагины → Accelerator → Советы перед отправкой**.
+**Советы перед отправкой.** В основном чате Build дождитесь конца ответа и наберите «Сделай сайт с нуля». Не отправляйте сообщение. После паузы в 0,4 секунды Accelerator проверит, доступен ли AutoPilot, и предложит его над полем ввода. Для независимых частей задачи он может предложить Swarm, для подготовки релиза — Maximum. Если в корне не нашлось команд проверки, совет может напомнить открыть папку самого проекта. Папка и настройки автоматически не меняются.
+
+Одновременно виден один совет. Если подходящий режим уже выбран, подсказки может не быть. Кнопка «Настройки» открывает соответствующий раздел Accelerator. Крестик скрывает совет до очистки поля, отправки или смены вкладки. В **Accelerator → Советы перед отправкой** видно, когда советы приостановлены. Переключатель действует во всех окнах и дублирует настройку в **Настройки → Расширения → Плагины → Accelerator**.
 
 Советы работают с любой моделью в основном чате Build или AutoPilot в Desktop. Это локальные правила для русских и английских фраз: они могут пропустить задачу или неверно понять её. Учитывается текст до 4 000 символов, без вложений и блоков кода. Во время выполнения задачи советы скрыты. Для проверки текущих настроек плагин запрашивает состояние у сервера OpenCode. Советник не сохраняет черновик, не передаёт его на сервер и не вызывает модель. Выбор и запуск Swarm или AutoPilot остаются за вами.
 
@@ -141,7 +143,7 @@ Download the **Windows ZIP** from [Releases](https://github.com/Crazyivo/flightd
 
 Open **Accelerator** beside the model selector to choose Fast, Balanced (default) or Maximum. Project notes and suggested file paths are included in model context. Choose **Autopilot** in the Build / Plan menu. Select a project budget (1M, 5M or custom) above the prompt. Swarm workers and the Maximum reviewer use your configured model and consume additional tokens. Usage arrives after each response, so the limit can be exceeded. Review changes and verify the results.
 
-Desktop can suggest one setting or plugin while you type in Build or AutoPilot. The advisor uses local Russian and English phrase matching. It never sends your draft to the server or changes settings. Disable it under **Settings → Extensions → Plugins → Accelerator → Советы перед отправкой**.
+Desktop can suggest one setting or plugin while you type in Build or AutoPilot. The advisor uses local Russian and English phrase matching. It never sends your draft to the server or changes settings. In an idle Build chat, type “Build a website from scratch” and pause to see the AutoPilot suggestion when available. Check the status or disable suggestions for all windows under **Accelerator → Советы перед отправкой**.
 
 ## Creators
 

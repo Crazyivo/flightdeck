@@ -90,6 +90,10 @@ export async function exercise(plugins, advisor) {
       return { ok: true, json: { output: await api[plugin].state(input) } }
     } }
     const suggest = (text, sessionID = '') => advisor.recommend(advisor.intent(text), 'build', server, { directory, server: 'local', sessionID })
+    assert.equal(await suggest('Привет!'), undefined)
+    assert.equal(await suggest('Сделай сайт с нуля'), 'autopilot')
+    assert.equal(await suggest('Проверь проект на ошибки'), 'maximum')
+    assert.equal(await suggest('Напиши фронт и бэк'), 'swarm')
     assert.equal(await suggest('Сделай сайт под ключ'), 'autopilot')
     assert.equal(await suggest('Сделай фронт и бэк'), 'swarm')
     assert.equal(await suggest('Используй сварм'), 'swarmOff')

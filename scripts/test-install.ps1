@@ -63,6 +63,7 @@ try {
             '44e5915f3cd878c9bf0fdaaa657715ee5d002430c09df4d398ffb9562848792f' { $from = '0.3.1'; $count = 35 }
             'cfd7017db4371bc20e7383089e505fec789af10ddf8cb25888b739fdde1cf428' { $from = '0.4.0'; $count = 37 }
             '6e802a9a7c954c7f1d183b2ab99c043e0e17991d6020f96a34a9ab08ed50817d' { $from = '0.4.1'; $count = 37 }
+            'b9fb977d25b6e61d6a1f181c6690eede093b077fd4c16c4d2db0602c77a8cc91' { $from = '0.5.0'; $count = 38 }
             default { throw 'Unknown previous release archive' }
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)

@@ -26,7 +26,7 @@ jobs:
         shell: powershell
         run: |
           .\scripts\release.ps1
-          foreach ($release in '0.3.1','0.4.0','0.4.1') {
+          foreach ($release in '0.3.1','0.4.0','0.4.1','0.5.0') {
             $file = "flightdeck-$release-windows.zip"
             $previous = Join-Path $env:RUNNER_TEMP $file
             Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Crazyivo/flightdeck/releases/download/v$release/$file" -OutFile $previous

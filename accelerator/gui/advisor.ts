@@ -11,7 +11,7 @@ export const tips = {
   autopilot: ["AutoPilot", "Выбери AutoPilot в меню Build для работы по плану с проверкой и исправлениями. Перед отправкой проверь бюджет."],
   meter: ["Token Meter", "Посмотри расход токенов, время ответа и статистику моделей в этом чате."],
   mission: ["Mission Control", "В одном окне видны активные чаты, исполнители и задачи, которые ждут ответа."],
-  folder: ["Папка проекта", "В прошлой задаче Accelerator не нашёл команд проверки. Если код в подпапке, открой её как проект."],
+  folder: ["Папка проекта", "В корне не нашлось команд проверки. Если код в подпапке, открой её как проект."],
   paths: ["Подсказки путей", "Включи подсказки в разделе «Память», чтобы модель получила подходящие пути из индекса проекта."],
   index: ["Индекс кода", "Включи индекс в разделе «Память», чтобы искать функции по имени в уже открытых файлах."],
 } as const
@@ -31,7 +31,7 @@ export function intent(draft: string): Intent | undefined {
     // A direct request warrants a switch reminder, even in Fast or quiet mode.
     // A mention, a question or a refusal must not suggest enabling the team.
     if (/\?|(^|\s)(не|без) |\b(no|without|avoid|skip)\b|^(как |что |если |объясни|расскажи|how |what |if |explain )/.test(text)) return
-    if (/(^|\s)(используй|задействуй|включи|подключи|запусти|use|enable|start) (плагин |the )?(swarm\b|сварм(?![а-яё]))/.test(text)) return "swarmOff"
+    if (/(^|\s)(используй|задействуй|включи|подключи|запусти|давай через|сделай через|хочу,? что ?бы ты использовал|use|enable|start) (плагин |the )?(swarm\b|сварм(?![а-яё]))/.test(text)) return "swarmOff"
     return
   }
   if (/\b(accelerator|autopilot|maximum|balanced|fast|token meter|mission control)\b/.test(text)) return
@@ -39,17 +39,32 @@ export function intent(draft: string): Intent | undefined {
     if (/сколько .*токен|расход токен|статистик[ау] (моделей|токен)|token usage|how many tokens/.test(text)) return "meter"
     if (/активны[ех] (чат|сесси)|какие (чаты|агенты|задачи) (работают|активны|запущены)|active (chats|sessions)/.test(text)) return "mission"
   }
-  if (/^(как |что |почему |зачем |расскажи|объясни|покажи пример|how |what |why |explain )/.test(text)) return
+  if (/^(как |что |почему |зачем |если |расскажи|объясни|покажи пример|how |what |why |if |explain )/.test(text)) return
   if (/у меня (сейчас )?катка|я (сейчас )?(в катке|играю)|играю в доту|во время (игры|катки|матча)|не нагружай (пк|компьютер|процессор)|снизь нагрузку на (пк|компьютер)|while (i(['’]m| am) )?(gaming|playing)/.test(text)) return "quiet"
-  if (/без (запуска|провер|сборк|тест|субагент|агент|команды|делегирования|параллелизма)|(^|\s)не (запускай|выполняй|проверяй|делегируй|используй|распараллеливай|параллельно|надо|нужно|хочу|делай|исправляй)|по очереди|последовательно|сам один|в одиночку|экономь токены/.test(text)) return
+  if (/без (запуска|провер|сборк|тест|субагент|агент|команды|делегирования|параллелизма|автопилот)|(^|\s)не (запускай|выполняй|проверяй|делегируй|используй|распараллеливай|параллельно|надо|нужно|хочу|делай|исправляй|создавай|пиши|собирай|задействуй)|по очереди|последовательно|сам один|в одиночку|экономь токены/.test(text)) return
   if (/\b(no|skip|without) (running |using )?(tests?|checks?|agents?|subagents?|delegation|plugins?|index|suggestions)\b|sequentially|one at a time|work alone/.test(text)) return
 
-  const change = /исправь|поправь|почини|устрани|замени|поменяй|измени|сделай|доделай|реализуй|добавь|переделай|перепиши|обнови|подготовь|проведи|разработай|\b(fix|change|replace|add|build|implement|rewrite|update|prepare|create)\b/.test(text)
+  const create = /(^|\s)(сделай|реализуй|разработай|напиши|создай|собери|сверстай|build|implement|create|make) /.exec(text)
+  const fix = /исправь|поправь|почини|устрани|\bfix\b/.test(text)
+  const change = create || fix || /замени|поменяй|измени|доделай|добавь|переделай|перепиши|обнови|подготовь|проведи|\b(change|replace|add|rewrite|update|prepare)\b/.test(text)
   const verify = /тест|провер|сборк|линтер|\b(tests?|checks?|lint|type-?check|verify|run build|tsc|pytest)\b/.test(text)
   if (/перед (релизом|публикацией|деплоем)|все проверки|полную проверку|before release|all checks/.test(text) ||
       change && /миграци|авторизаци|аутентификаци|платеж|платёж|оплат[уы]|рефакторинг|релиз|\b(migration|authentication|payments?|release|refactor)\b/.test(text)) return "maximum"
+  const defects = /ошиб(к|ок)|баг(и|а|ов)?(?![а-яё])|сбо[йяеи]|\b(bugs?|errors?|failures?)\b/.test(text)
+  const inspect = /(^|\s)(проверь|протестируй|check|test) /.test(text)
+  if (fix && defects && (inspect || /найди|\bfind\b/.test(text))) return "autopilot"
+  if (change && /полный аудит|аудит (всего )?(проекта|кода|сайта)|full (project |code )?audit/.test(text) ||
+      inspect && !fix && /проект|приложени|сайт|репозитори|\b(project|app|site|repository)\b/.test(text) && (defects || /целиком|весь |всё |entire /.test(text))) return "maximum"
   const both = /фронт|клиентск|front[ -]?end/.test(text) && /б[эе]к|серверн|back[ -]?end/.test(text) && !/свяжи|интегрируй|сначала|затем|после этого|connect |integrate |then /.test(text)
+  if (/(^|\s)(задействуй|подключи|запусти|используй) (несколько |других )?(суб)?агентов(?![а-яё])|\b(use|start) (multiple )?(sub)?agents\b/.test(text)) return "swarm"
   if ((change || /разбей|раздели|распараллель|split /.test(text)) && (both || /независимы[ех] (задач|част|модул|компонент|страниц)|параллельно .* и |independent (tasks|modules|pages)|in parallel/.test(text))) return "swarm"
+  // Match the thing being built, not incidental mentions like “сделай кнопку на сайте”.
+  if (create) {
+    const subject = text.slice(create.index + create[0].length)
+    if (/^(мне |нам )?([а-яё-]+(ый|ое|ий|ее) ){0,3}(сайт|лендинг|интернет-магазин|приложение)(?=$|[.,!:;]| (с |для |на |по |из |под ))/.test(subject) ||
+        /^(me )?(an? )?(new )?(web ?site|landing page|web app|app|application)(?=$|[.,!:;]| (from |for |in |with |using ))/.test(subject) ||
+        /^(мне |нам )?(проект|бота|сервис|игру) с нуля/.test(subject)) return "autopilot"
+  }
   if (change && (/под ключ|до (готовности|конца|результата)|самостоятельно|автономно|end[ -]to[ -]end|until .*pass/.test(text) ||
       verify && /найди (причину|ошибку)|исправь (ошибк|сбо|баг|падающ)|почини|устрани|debug|fix .*fail/.test(text))) return "autopilot"
   if (!change) {
@@ -73,7 +88,8 @@ async function status<T extends { sessionID: string }>(server: ServerService, t:
   return res.ok && data?.sessionID === t.sessionID ? data : undefined
 }
 
-export async function recommend(want: Intent, agent: string, server: ServerService, t: Target): Promise<Tip | undefined> {
+export async function recommend(want: Intent | undefined, agent: string, server: ServerService, t: Target): Promise<Tip | undefined> {
+  if (!want) return
   if (want === "meter") return t.sessionID ? want : undefined
   if (want === "mission") return want
   if (want === "swarmOff") {
@@ -101,7 +117,7 @@ export async function recommend(want: Intent, agent: string, server: ServerServi
     if (state.mode === "fast") return "parallel"
     return team.enabled ? undefined : want
   }
-  if (state.indexing && state.run?.manual && !state.commands.length && want !== "fast") return "folder"
+  if (state.indexing && !state.commands.length && (state.run?.manual || want === "fast")) return "folder"
   if (want === "fast") return state.mode === "balanced" && (!state.indexing || state.commands.length > 1) && agent === "build" ? want : undefined
   if (want === "balanced") return state.mode === "fast" && (!state.indexing || state.commands.length > 1) ? want : undefined
   return state.mode !== "maximum" ? want : undefined
@@ -113,7 +129,7 @@ export function watchAdvisor(ctx: WindowContext, target: () => Target | undefine
   const composer = ctx.GetService("Composer"), sessions = ctx.GetService("Sessions"), tabs = ctx.GetService("Tabs")
   const server = ctx.GetService("Server"), enabled = ctx.GetService("Store").Value("task-advice", true)
   const changed = ctx.CreateSignal()
-  let timer: TaskHandle | undefined, revision = 0, dismissed = false, busy = false
+  let timer: TaskHandle | undefined, revision = 0, dismissed = false, busy = false, connected = true
   let last: Intent | undefined, tip: Tip | undefined, owner: Target | undefined, tab = "", agent = ""
   function show(next?: Tip) {
     if (tip === next) return
@@ -124,10 +140,13 @@ export function watchAdvisor(ctx: WindowContext, target: () => Target | undefine
   }
   function activeTab() { return tabs.List().find(t => t.active)?.id ?? "" }
   function selected() { return (composer.Agent() || sessions.Routed()?.agent || "").toLowerCase() }
-  function eligible() {
-    return enabled.Get() && server.IsLive() && composer.Active() && !sessions.Routed()?.busy &&
-      (composer.Delivery() ?? "send") === "send" && ["build", "autopilot"].includes(selected())
+  function pauseReason() {
+    if (!enabled.Get()) return "Советы отключены во всех окнах."
+    if (!connected || !server.IsLive() || !composer.Active()) return "Открой чат с подключением к серверу OpenCode."
+    if (sessions.Routed()?.busy || (composer.Delivery() ?? "send") !== "send") return "Пока идёт ответ, советы скрыты. После ответа можно набрать следующую задачу."
+    if (!["build", "autopilot"].includes(selected())) return "Советы доступны в Build и AutoPilot."
   }
+  function eligible() { return !pauseReason() }
   function update(force = false, length?: number) {
     if (!enabled.Get()) { clear(); return }
     const t = target(), nextTab = activeTab(), nextAgent = t ? selected() : ""
@@ -136,6 +155,7 @@ export function watchAdvisor(ctx: WindowContext, target: () => Target | undefine
     }
     if (force || nextAgent !== agent) { agent = nextAgent; clear() }
     busy = !!sessions.Routed()?.busy
+    if (length === 0) dismissed = false
     if (!t || !eligible()) { clear(); return }
     const size = length ?? composer.Text().length
     if (!size) { dismissed = false; clear(); return }
@@ -163,12 +183,16 @@ export function watchAdvisor(ctx: WindowContext, target: () => Target | undefine
   composer.TextChanged.Connect(text => update(false, text.length))
   composer.Submitted.Connect(() => { dismissed = false; clear() })
   composer.PickerChanged.Connect(() => task.defer(update))
+  composer.FocusChanged.Connect(focused => { if (focused && !tip && !timer) task.defer(refresh) })
   sessions.RoutedChanged.Connect(() => task.defer(update))
   sessions.Changed.Connect(s => {
-    if (s.serverId === owner?.server && s.id === owner.sessionID && s.busy !== busy) update(true)
+    if (s.serverId !== owner?.server || s.id !== owner.sessionID || s.busy === busy) return
+    // The composer can still be in queue/steer delivery during the idle event.
+    if (s.busy) { busy = true; clear() }
+    else task.defer(refresh)
   })
   tabs.Changed.Connect(() => task.defer(update))
-  server.Connected.Connect(connected => connected ? refresh() : clear())
+  server.Connected.Connect(live => { connected = live; refresh() })
   for (const event of ["rpc.accelerator.changed", "rpc.swarm.changed", "session.agent.selected"]) {
     server.OnEvent(event, { allServers: true }).Connect(e => {
       const id = (e.data?.data ?? e.data)?.sessionID
@@ -181,6 +205,13 @@ export function watchAdvisor(ctx: WindowContext, target: () => Target | undefine
   }
   return {
     enabled, changed, current,
+    hint() {
+      const paused = pauseReason()
+      if (paused) return paused
+      if (dismissed) return "Совет скрыт для этого запроса. Очисти поле, чтобы вернуть подсказки."
+      if (composer.Text().length > maxDraft) return "Советы доступны для запросов до 4 000 символов."
+      return "Совет появится над полем ввода, если для задачи пригодится другой режим или плагин."
+    },
     // The previous advice may still be visible during the debounce interval.
     matches(t: Target, expected: Tip) {
       return same(t, owner) && current() === expected && last === intent(composer.Text())

@@ -37,6 +37,20 @@ test('classifies a draft locally and prioritizes one recommendation', () => {
   ]) { assert.equal(intent(text), kind, text); assert.ok(tips[kind][1]) }
 })
 
+test('recognizes common project requests, including direct requests for Swarm', () => {
+  for (const [text, kind] of [
+    ['Сделай сайт', 'autopilot'], ['Сделай мне сайт с нуля', 'autopilot'],
+    ['Сделай красивый сайт с анимациями', 'autopilot'], ['Создай новое приложение для Windows', 'autopilot'],
+    ['Сверстай лендинг', 'autopilot'], ['Напиши бота с нуля', 'autopilot'], ['Build a website from scratch', 'autopilot'],
+    ['Найди и исправь все ошибки', 'autopilot'], ['Проверь весь проект и исправь все баги', 'autopilot'],
+    ['Find and fix all bugs', 'autopilot'], ['Сделай полный аудит проекта', 'maximum'],
+    ['Проверь проект на ошибки', 'maximum'], ['Check the entire project for errors', 'maximum'],
+    ['Почини баг и проверь авторизацию', 'maximum'], ['Напиши фронт и бэк', 'swarm'], ['Задействуй агентов', 'swarm'],
+    ['Давай через сварм', 'swarmOff'], ['Хочу, чтобы ты использовал Swarm', 'swarmOff'],
+    ['Напиши сайт с нуля, я в катке', 'quiet'],
+  ]) assert.equal(intent(text), kind, text)
+})
+
 test('abstains on unrelated questions, commands, code, exclusions and explicit choices', () => {
   for (const text of ['', 'Привет!', 'Сколько будет 2+2?', 'Как запустить все проверки?', 'Объясни, как сделать фронт и бэк',
     'Исправь опечатку и слоган', 'Исправь опечатки во всех файлах', 'Сделай фронт и бэк без агентов',
@@ -47,6 +61,9 @@ test('abstains on unrelated questions, commands, code, exclusions and explicit c
     'Сделай фронт и бэк без субагентов', 'Не выполняй все проверки', 'Prepare release without checks',
     'Implement two independent modules without agents', 'Не показывай расход токенов', 'Do not show active chats',
     'Добавь статистику моделей', 'Add token usage counter', 'Как открыть Mission Control и посмотреть активные чаты?',
+    'Сделай сайт быстрее', 'Make app faster', 'Создай кнопку для сайта', 'Собери ссылки на сайт', 'Как создать сайт с нуля?',
+    'Сделай сайт без автопилота', 'Не пиши сайт с нуля', 'Проверь проект на ошибки без запуска тестов',
+    'Не задействуй агентов', 'Давай без сварм', 'Давай через сварм?', 'Сделай сайт без агентов',
     'Сделай сайт под ключ, без советов', 'Do not run all checks', '/test all checks', '!echo all checks',
     '```fix a typo```', 'Подготовь релиз' + 'x'.repeat(4000)]) assert.equal(intent(text), undefined, text)
 })
@@ -62,6 +79,8 @@ test('respects active modes, optional features, read restrictions and previous m
     ['index', { optimize: false }, 'index'], ['paths', { optimize: false }], ['index', {}],
     ['paths', { suggestions: false, run: {}, indexing: false }], ['maximum', { run: { active: true } }],
     ['balanced', { indexing: true, run: { manual: true } }, 'folder'], ['balanced', { indexing: false, run: { manual: true } }],
+    ['fast', { indexing: true, run: { manual: true } }, 'folder'], ['fast', { indexing: true }, 'folder'],
+    ['fast', { indexing: true, commands: ['npm test', 'npm run build'] }, 'fast'],
     ['maximum', { sessionID: 'elsewhere' }], ['maximum', { mode: 'unknown' }],
   ]) assert.equal(await recommend(want, 'build', services(state), target), result, `${want}: ${JSON.stringify(state)}`)
 })
@@ -69,6 +88,7 @@ test('respects active modes, optional features, read restrictions and previous m
 test('checks optional plugins and never enables agents, switches models or sends draft contents', async () => {
   const server = services()
   const draft = { ...target, sessionID: '' }
+  assert.equal(await recommend(intent('Привет'), 'build', server, target), undefined)
   assert.equal(await recommend('autopilot', 'autopilot', server, target), undefined)
   assert.equal(await recommend('meter', 'build', server, draft), undefined)
   assert.equal(await recommend('mission', 'build', server, target), 'mission')
@@ -96,7 +116,7 @@ async function desktop(t) {
       return next(['./view', './advisor'].includes(name) ? name + '.ts' : name, context)
     },
   })
-  const pending = new Set(), events = new Map(), contracts = new Map(), slots = {}, settings = {}
+  const pending = new Set(), events = new Map(), contracts = new Map(), slots = {}, settings = {}, panels = {}
   const signal = () => {
     const callbacks = []; let version = 0
     return { Connect: cb => callbacks.push(cb), Fire(value) { version++; for (const cb of callbacks) cb(value) }, Version: () => version }
@@ -109,12 +129,12 @@ async function desktop(t) {
   const input = { text: '', tab: 'a', session, delivery: 'send', enabled: true, narrow: false, open: [] }
   const stored = { Changed: signal(), Get: () => input.enabled, Version: () => stored.Changed.Version(), Set(value) { input.enabled = value; stored.Changed.Fire(value) } }
   const composer = { Active: () => true, Agent: () => session.agent, Delivery: () => input.delivery, Text: () => input.text,
-    Directory: () => target.directory, TextChanged: signal(), Submitted: signal(), PickerChanged: signal() }
+    Directory: () => target.directory, TextChanged: signal(), Submitted: signal(), PickerChanged: signal(), FocusChanged: signal() }
   const servicesByName = {
     Composer: composer, Sessions: { Routed: () => input.session, Changed: signal(), RoutedChanged: signal() }, Server: server,
     Tabs: { Changed: signal(), List: () => [{ active: true, id: input.tab, server: 'local' }] },
     Store: { Value(name, value) { assert.equal(name, 'task-advice'); assert.equal(value, true); return stored } },
-    Layout: { Narrow: () => input.narrow }, Popover: { IsOpen: () => false, Open: p => input.open.push(p.id) },
+    Layout: { Narrow: () => input.narrow }, Popover: { IsOpen: () => false, Open: p => input.open.push(p.id), Toggle: p => input.open.push(p.id) },
     Contracts: { Use(name) {
       const link = { active: true, Changed: signal(), State: () => link.active ? 'active' : 'missing', Get: () => ({ open: () => input.open.push(name) }) }
       contracts.set(name, link); return link
@@ -122,21 +142,59 @@ async function desktop(t) {
   }
   const view = { Memo: (_, __, render) => render(), Handler: fn => fn }
   const layout = (props, children) => children.flat(Infinity).filter(Boolean)
-  globalThis.testUI = { col: layout, row: layout, text: text => ({ text }), button: p => p, canvas: p => p, switch: p => p }
+  globalThis.testUI = { col: layout, row: layout, frame: (p, children) => [p, ...layout(p, children)], text: text => ({ text }), button: p => p, canvas: p => p, switch: p => p }
   globalThis.task = { delay(seconds, fn) { assert.equal(seconds, .4); pending.add(fn); return { cancel: () => pending.delete(fn) } },
     defer: fn => fn(), spawn: fn => fn() }
   t.after(() => { hooks.deregister(); delete globalThis.task; delete globalThis.testUI })
   const { default: setup } = await import('../gui/init.ts')
-  setup({ GetService: name => servicesByName[name], CreateSignal: signal, CreateEditor: () => ({ Changed: signal(), SetText() {}, Text: () => '' }),
-    AddSlot(s) { slots[s.id] = s }, AddSetting(s) { settings[s.id] = s }, AddPopover() {}, AddCommand() {} })
+  setup({ GetService: name => servicesByName[name], CreateSignal: signal, CreateEditor: () => ({ Changed: signal(), Version: () => 0, SetText() {}, Text: () => '' }),
+    AddSlot(s) { slots[s.id] = s }, AddSetting(s) { settings[s.id] = s }, AddPopover(p) { panels[p.id] = p }, AddCommand() {} })
   assert.equal(slots.advice.at, 'composer.before')
   return { input, composer, session, server, events, contracts, pending, ...servicesByName,
     write(text) { input.text = text; composer.TextChanged.Fire(text) },
     set(value) { settings['task-advice'].render(view).onChange({ checked: value }) },
+    launcher() { return slots.mode.render(view).find(x => x.key === 'acc-open') },
+    panel() { return panels.details.render(view) },
     flush() { const fns = [...pending]; pending.clear(); return Promise.all(fns.map(fn => fn())) },
     render(props = {}) { return slots.advice.render(view, { sessionId: input.session?.id, ...props }) ?? [] },
   }
 }
+
+test('the Accelerator button opens a panel with the same global advice switch as Settings', async t => {
+  const h = await desktop(t)
+  const toggle = () => h.panel().find(x => x.key === 'acc-task-advice')
+  h.launcher().onPress(); await h.flush()
+  assert.deepEqual(h.input.open, ['details'])
+  assert.equal(toggle().checked, true)
+  h.write('Сделай сайт с нуля'); await h.flush()
+  assert.ok(h.render().some(x => x.text === 'Совет: AutoPilot'))
+  toggle().onChange({ checked: false }); assert.equal(h.input.enabled, false)
+  assert.ok(h.panel().some(x => x.text?.includes('отключены во всех окнах')))
+  assert.deepEqual(h.render(), [])
+  h.set(true); await h.flush(); assert.equal(toggle().checked, true)
+  assert.ok(h.render().some(x => x.text === 'Совет: AutoPilot'))
+  assert.ok(h.server.calls.every(c => c.method === 'state'))
+})
+
+test('an idle composer recovers drafts after queue delivery, lost focus and reconnects', async t => {
+  const h = await desktop(t)
+  h.session.busy = true; h.input.delivery = 'queue'; h.Sessions.Changed.Fire(h.session)
+  h.write('Сделай сайт с нуля'); await h.flush()
+  assert.ok(h.panel().some(x => x.text?.includes('советы скрыты')))
+  assert.deepEqual(h.server.calls, [])
+  const deferred = []
+  globalThis.task.defer = fn => deferred.push(fn)
+  h.session.busy = false; h.Sessions.Changed.Fire(h.session); h.input.delivery = 'send'
+  deferred.splice(0).forEach(fn => fn()); await h.flush()
+  assert.ok(h.render().some(x => x.text === 'Совет: AutoPilot'))
+  h.server.Connected.Fire(false); h.composer.FocusChanged.Fire(true)
+  deferred.splice(0).forEach(fn => fn()); await h.flush(); assert.deepEqual(h.render(), [])
+  h.server.Connected.Fire(true); await h.flush()
+  assert.ok(h.render().some(x => x.text === 'Совет: AutoPilot'))
+  h.render().find(x => x.key === 'acc-advice-dismiss').onPress()
+  h.composer.FocusChanged.Fire(true); deferred.splice(0).forEach(fn => fn()); await h.flush()
+  assert.deepEqual(h.render(), []); assert.equal(h.server.calls.length, 2)
+})
 
 test('composer debounces, offers one tip, updates on settings and respects dismissal and the global switch', async t => {
   const h = await desktop(t)

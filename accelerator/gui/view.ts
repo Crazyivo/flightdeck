@@ -22,6 +22,7 @@ export type State = {
 }
 type Actions = {
   editor: Editor; memory: boolean; confirming: boolean; saving: boolean; error: boolean
+  adviceHint: string; adviceEnabled: boolean; setAdvice: (enabled: boolean) => void
   page: (memory: boolean) => void; select: (mode: Mode) => void; save: () => void; forget: () => void; refresh: () => void
   suggest: (enabled: boolean) => void
   toggle: (key: "quiet" | "optimize", value: boolean) => void
@@ -168,6 +169,11 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
     ui.frame({ ...row, direction: "row", stickyTop: 0, fill: "bg-base", py: 3 }, [gauge(21), ui.text("Accelerator", { size: 16, color: ink, role: "heading", weight: "semibold", grow: 1, minW: 0, truncate: true }),
       ui.button({ key: "acc-memory", text: a.memory ? "К задаче" : "Память", variant: "ghost", size: "small", onPress: () => a.page(!a.memory) }),
       ui.button({ key: "acc-reload", label: "Обновить индекс", help: "Обновить индекс", icon: "refresh", variant: "ghost", size: "small", disabled: a.saving, onPress: a.refresh }),
+    ]),
+    !a.memory && ui.col({ w: "full", gap: 4 }, [
+      ui.row(row, [title("Советы перед отправкой"), ui.switch({ key: "acc-task-advice", label: "Советы перед отправкой во всех окнах",
+        checked: a.adviceEnabled, onChange: e => { if (typeof e.checked === "boolean") a.setAdvice(e.checked) } })]),
+      detail(a.adviceHint),
     ]),
     a.error && ui.text("Сервер не ответил. Данные могли устареть. Обнови индекс.", { role: "alert", w: "full", wrap: true, color: ink, size: 12 }),
     !state && !a.error && detail("Загрузка настроек…"),
