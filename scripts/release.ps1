@@ -9,12 +9,16 @@ $dist = Join-Path $repo 'dist'
 $stage = Join-Path $dist ([guid]::NewGuid().ToString('N'))
 $out = Join-Path $stage $name
 $zip = Join-Path $dist "$name.zip"
+node (Join-Path $PSScriptRoot 'vector.mjs')
+if ($LASTEXITCODE -ne 0) { throw 'Could not bundle Vector' }
 $files = @{
+    'vector' = 'package.json','server.js','THIRD_PARTY.txt','gui/init.ts','gui/view.ts','gui/types.ts','gui/plugin.toml','gui/tsconfig.json'
+    'mirofish' = 'package.json','chat.js','engine.js','review.js','server.js','opencode_review.py','LICENSE','NOTICE.txt','gui/init.ts','gui/panel.ts','gui/plugin.toml','gui/tsconfig.json'
     'injector' = 'package.json','server.js','gui/init.ts','gui/prompt.ts','gui/plugin.toml','gui/tsconfig.json'
     'cortex' = 'package.json','memory.js','server.js','gui/init.ts','gui/view.ts','gui/plugin.toml','gui/tsconfig.json'
-    'accelerator' = 'package.json','project.js','discovery.js','context.js','insights.js','run.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/view.ts','gui/advisor.ts'
+    'accelerator' = 'package.json','project.js','discovery.js','context.js','insights.js','run.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/view.ts','gui/advisor.ts','gui/activation.js'
     'autopilot' = 'package.json','run.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/budget.ts','gui/view.ts'
-    'swarm' = 'package.json','team.js','adaptive.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/map.ts','gui/panel.ts','gui/state.ts'
+    'swarm' = 'package.json','team.js','adaptive.js','intelligence.js','checkpoint.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/map.ts','gui/panel.ts','gui/state.ts'
     'mission-control' = 'init.ts','plugin.toml','sessions.ts','tsconfig.json','view.ts'
     'token-meter' = 'init.ts','plugin.toml','metrics.ts','panels.ts'
 }
@@ -31,7 +35,8 @@ try {
         foreach ($file in $files[$plugin]) {
             $dest = Join-Path $out "plugins\$plugin\$file"
             [void][IO.Directory]::CreateDirectory((Split-Path $dest))
-            [IO.File]::Copy((Join-Path $src $file), $dest)
+            $from = if ($plugin -eq 'vector' -and $file -in 'server.js','THIRD_PARTY.txt') { Join-Path $dist 'vector' } else { $src }
+            [IO.File]::Copy((Join-Path $from $file), $dest)
         }
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

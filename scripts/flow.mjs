@@ -31,7 +31,8 @@ export async function exercise(plugins, advisor) {
       list: async () => ({ data: Object.values(agents) }),
       transform: fn => fn({ get: id => agents[id], update: (id, change) => change(agents[id] = { id }) }),
     },
-    tool: { hook, transform: fn => fn({ add: spec => { tools[spec.name] = spec } }) },
+    tool: { hook, transform: fn => fn({ get: name => tools[name], add: spec => { tools[spec.name] = spec } }) },
+    websearch: { transform: fn => fn({ add: provider => assert.equal(provider.id, 'flightdeck-vector') }) },
     event: { async *subscribe({ signal, types }) {
       for await (const [e] of on(events, 'event', { signal })) if (types.includes(e.type)) yield e
     } },
@@ -53,9 +54,9 @@ export async function exercise(plugins, advisor) {
       update: async () => {}, interrupt: async input => { interrupts.push(input) },
     },
   }
-  async function context(sessionID, text, messages = [], afterFirst) {
+  async function context(sessionID, text, messages = [], afterFirst, id) {
     const event = { agent, model, sessionID, system: [], tools: { ...tools, read: {}, glob: {}, grep: {}, shell: {}, write: {} },
-      messages: [{ role: 'user', content: [{ type: 'text', text }] }, ...messages] }
+      messages: [{ id, role: 'user', content: [{ type: 'text', text }] }, ...messages] }
     for (const [index, fn] of hooks.get('context').entries()) {
       await fn(event)
       if (index === 0) await afterFirst?.()
@@ -84,7 +85,7 @@ export async function exercise(plugins, advisor) {
     await writeFile(path.join(directory, 'tax.js'), 'export const tax = 1')
     for (const plugin of plugins) {
       const values = new Map()
-      const storage = { get: async k => values.get(k), set: async (k, v) => values.set(k, v) }
+      const storage = { get: async k => values.get(k), set: async (k, v) => values.set(k, v), remove: async k => values.delete(k) }
       dispose.push(await plugin.setup({ ...host, storage }))
     }
     const edit = await api.injector.improve({ text: 'проверь корзину', model }, { signal: new AbortController().signal })
@@ -104,13 +105,17 @@ export async function exercise(plugins, advisor) {
     assert.equal(await suggest('Напиши фронт и бэк'), 'swarm')
     assert.equal(await suggest('Сделай сайт под ключ'), 'autopilot')
     assert.equal(await suggest('Сделай фронт и бэк'), 'swarm')
-    assert.equal(await suggest('Используй сварм'), 'swarmOff')
+    assert.equal(await suggest('Используй сварм'), 'teamCommand')
+    assert.equal(await suggest('Выложись на максимум'), 'teamCommand')
     assert.equal(await suggest('Подготовь релиз'), 'maximum')
     assert.equal(sessions.size, 0)
-    const { sessionID } = await api.swarm.start({ agent, model })
+    const { sessionID } = await api.accelerator.start({ agent, model, mode: 'balanced' })
     const owner = { sessionID }, call = (...args) => invoke(sessionID, ...args)
-    const request = 'Исправь корзину и запусти тесты. У меня катка.'
-    await api.accelerator.configure({ sessionID, mode: 'maximum' })
+    assert.equal((await api.mirofish.state(owner)).review, null)
+    const route = await tools.vector_route.execute({ query: 'npm typescript', sources: ['npm'] }, { signal: AbortSignal.timeout(3000) })
+    assert.deepEqual(JSON.parse(route.content).primary, ['npm'])
+    assert.equal((await api.vector.state({})).history.length, 0)
+    const request = 'Включи Swarm. Исправь корзину и запусти тесты. У меня катка.'
     const other = await api.accelerator.start({ agent, model, mode: 'fast' })
     const fast = { sessionID: other.sessionID }
     const memory = await api.cortex.change({ ...owner, revision: 0, op: 'create', text: 'Storefront' })
@@ -121,22 +126,26 @@ export async function exercise(plugins, advisor) {
     for (const s of sessions.values()) s.time.busy = epoch + 100
     assert.equal((await api.swarm.state(fast)).enabled, false)
     await api.swarm.change({ ...fast, op: 'enable' })
-    assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 8 })
+    await emit('prompt', { ...owner, messageID: 'cmd', prompt: { text: request } })
+    assert.equal((await api.swarm.state(owner)).enabled, false)
+    assert.deepEqual(await api.accelerator.policy(owner), { mode: 'balanced', parallel: 5 })
     assert.deepEqual(await api.accelerator.policy(fast), { mode: 'fast', parallel: 3 })
     assert.equal(await suggest('Подготовь релиз', fast.sessionID), 'maximum')
     assert.equal(await suggest('Подготовь релиз'), 'maximum')
-    assert.equal(await suggest('Сделай фронт и бэк', sessionID), undefined)
-    assert.equal(await suggest('Используй Swarm', sessionID), undefined)
-    assert.equal(await suggest('Подготовь релиз', sessionID), undefined)
     await api.autopilot.budget({ preset: 'custom', tokens: 25_000_000 })
-    await emit('prompt', owner)
     // OpenCode 2.6.7 can finish naming the chat between the two context hooks.
     await emit('title', owner)
-    await context(sessionID, request, [], async () => {
+    const initial = await context(sessionID, request, [], async () => {
       const tokens = sessions.get(sessionID).tokens = { input: 12 }
       events.emit('event', { type: 'session.usage.updated', created: epoch + 105, data: { sessionID, tokens } })
       await tick()
-    })
+    }, 'cmd')
+    assert.ok(initial.tools.swarm && initial.system.some(p => p.text.includes('Accelerator maximum.')))
+    assert.equal((await api.swarm.state(owner)).slots.reserved, true)
+    assert.equal((await api.accelerator.state(owner)).run.mode, 'maximum')
+    assert.equal(await suggest('Сделай фронт и бэк', sessionID), undefined)
+    assert.equal(await suggest('Используй Swarm', sessionID), undefined)
+    assert.equal(await suggest('Подготовь релиз', sessionID), undefined)
     assert.equal((await api.autopilot.state(owner)).run.used, 12)
     assert.equal((await api.accelerator.state(owner)).run.tokens, 12)
     await call('autopilot', { action: 'plan', plan: ['Исправить расчёт', 'Запустить тесты'] })
@@ -254,6 +263,66 @@ export async function exercise(plugins, advisor) {
     assert.equal(second.phase, 'limit'); assert.equal(second.active, false)
     assert.equal(second.steps, 0); assert.equal(second.members, 0); assert.equal(second.used, 9)
     assert.equal((await api.accelerator.state(owner)).run.tokens, second.used)
+
+    // A fresh command during Fast must upgrade this step without replacing
+    // the team or changing the settings of a different chat.
+    sessions.get(fast.sessionID).time = { idle: epoch + 260, busy: epoch + 320 }
+    await api.autopilot.budget({ preset: 'custom', tokens: 25_000_000 })
+    await api.accelerator.configure({ ...fast, mode: 'fast', suggestions: false })
+    await emit('prompt', fast)
+    await context(fast.sessionID, 'Continue')
+    await invoke(fast.sessionID, 'autopilot', { action: 'plan', plan: ['Keep the current team'] })
+    await invoke(fast.sessionID, 'swarm', { action: 'title', title: 'Keep this team' })
+    const command = 'Выложись на максимум!'
+    await emit('prompt', { ...fast, messageID: 'max', delivery: 'steer', prompt: { text: command } })
+    assert.equal((await api.accelerator.policy(fast)).mode, 'fast')
+    const upgraded = await context(fast.sessionID, command, [], undefined, 'max')
+    assert.match(upgraded.system.map(x => x.text).join(' '), /Accelerator maximum\./)
+    const existing = await api.swarm.state(fast), config = await api.accelerator.state(fast)
+    assert.equal(existing.title, 'Keep this team'); assert.equal(existing.slots.reserved, true)
+    assert.equal(config.mode, 'maximum'); assert.equal(config.run.mode, 'maximum')
+    assert.equal(config.quiet, true); assert.equal(config.suggestions, false); assert.equal(existing.parallel, 1)
+    await api.accelerator.configure({ ...fast, mode: 'balanced' })
+    await context(fast.sessionID, command, [], undefined, 'max')
+    assert.equal((await api.accelerator.state(fast)).mode, 'balanced')
+    assert.equal((await api.accelerator.state(owner)).mode, 'maximum')
+
+    // The host runs prompt hooks at enqueue time. Neither cancellation nor a
+    // newer steering message should consume or activate an unrelated command.
+    const fresh = await host.session.create({ agent: 'build', model, location })
+    const target = { sessionID: fresh.id }
+    const enqueue = messageID => emit('prompt', { ...target, messageID, delivery: 'queue', prompt: { text: command } })
+    const message = id => ({ id, role: 'user', content: [{ type: 'text', text: command }] })
+    const build = async messages => {
+      const event = { ...target, agent: 'build', model, messages, tools: { ...tools, subagent: {} }, system: [] }
+      await emit('context', event)
+      return event
+    }
+    await enqueue('cancelled')
+    events.emit('event', { type: 'session.inbox.cancelled', data: { ...target, inboxID: 'cancelled' } })
+    await tick()
+    await enqueue('queued')
+    const before = await build([message('cancelled'), message('old'), { ...message('queued'), role: 'assistant' }])
+    assert(!before.tools.swarm && before.tools.subagent)
+    assert.equal((await api.accelerator.state(target)).run.mode, 'balanced')
+    await invoke(fresh.id, 'write', { path: 'before.js', content: 'export const before = 1' })
+    await invoke(fresh.id, 'write', { path: 'private.js', content: 'fixture' })
+    assert.equal((await api.accelerator.policy({ ...target, reviewStarted: 1 })).reviewFiles, undefined)
+    const delivered = await build([message('queued'), message('next')])
+    assert(delivered.tools.swarm && !delivered.tools.subagent)
+    assert(delivered.system.some(p => p.text.includes('Accelerator maximum.')))
+    assert.equal((await api.swarm.state(target)).slots.reserved, true)
+    assert.equal((await api.accelerator.state(target)).mode, 'maximum')
+    await invoke(fresh.id, 'swarm', { action: 'review', brief: 'Inspect all changes' })
+    await tick()
+    const reviewer = sessions.get((await api.swarm.state(target)).reviewerID)
+    assert.match(reviewer.messages[0].text, /before\.js/)
+    assert.doesNotMatch(reviewer.messages[0].text, /private\.js/)
+    reviewer.messages.push({ type: 'assistant', id: `msg${++seq}`, finish: 'stop', content: [{ type: 'text', text: 'REVIEW_FIX\nCheck before.js' }] })
+    reviewer.reply.resolve(); await tick()
+    await api.swarm.change({ ...target, op: 'disable' })
+    await build([message('queued')])
+    assert.equal((await api.swarm.state(target)).enabled, false)
   } finally {
     for (const cleanup of dispose.reverse()) await cleanup()
     await rm(directory, { recursive: true, force: true })

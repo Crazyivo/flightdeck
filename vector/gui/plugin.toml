@@ -1,0 +1,7 @@
+id = "vector"
+name = "FlightDeck Vector"
+version = "0.1.1"
+contract = "1.22"
+entry = "init.ts"
+description = "Поиск по открытым источникам, чтение документации и история запросов проекта."
+capabilities = ["server-rpc"]

@@ -4,6 +4,7 @@ import { Project, normalize, suggest, visible } from './project.js'
 import { Task, checkName, edits, modes } from './run.js'
 import { SourceIndex, compact, interest, listed, related } from './context.js'
 import { History, Load, diagnose, playing } from './insights.js'
+import { requestsTeam } from './gui/activation.js'
 
 const str = { type: 'string' }
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false })
@@ -12,13 +13,13 @@ const session = method(object({ sessionID: str }))
 const chatFields = { mode: { ...str, enum: Object.keys(modes) }, suggestions: { type: 'boolean' }, quiet: { type: 'boolean' }, optimize: { type: 'boolean' } }
 const definition = {
   id: 'accelerator', methods: {
-    state: session, policy: session, refresh: session,
+    state: session, policy: method(object({ sessionID: str, reviewStarted: { type: 'number' } }, ['sessionID'])), refresh: session,
     configure: method(object({ sessionID: str, ...chatFields, note: str, forget: { type: 'boolean' } }, ['sessionID'])),
     start: method(object({ agent: str, model: object({ providerID: str, id: str, variant: str }, ['providerID', 'id']),
       ...chatFields }, ['agent', 'model'])),
   }, events: { changed: { schema: object({ sessionID: str }) } },
 }
-const team = { id: 'swarm', methods: { state: session }, events: {} }
+const team = { id: 'swarm', methods: { state: session, request: method(object({ sessionID: str, messageID: str })) }, events: {} }
 const cleanNote = text => typeof text === 'string' ? text.trim().slice(0, 480) : ''
 const end = ['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted']
 const closed = ['session.deleted', 'session.moved', 'session.archived']
@@ -110,6 +111,7 @@ export default {
     const root = new Project(directory, controller.signal, { rootOnly: true })
     const indexFor = run => run.suggestions ? project : root
     const runs = new Map(), links = new Map(), starts = new Map(), swarm = ctx.rpc(team)
+    const requests = new Map()
     const sources = new Map(), history = new History(), load = new Load(), baselines = new Map()
     function sourceFor(id) {
       const source = sources.get(id) ?? new SourceIndex(directory)
@@ -199,6 +201,7 @@ export default {
       const room = await membership(parent, sessionID)
       if (!room || !active(parent)) return false
       if (links.get(sessionID)?.run !== parent) links.set(sessionID, { run: parent, reviewer: room.reviewerID === sessionID,
+        council: room.people.some(p => p.sessionID === sessionID && p.council),
         discovery: new Discovery(directory, parent.started) })
       return true
     }
@@ -211,11 +214,17 @@ export default {
       const parent = runs.get(worker?.metadata?.swarmOwner)
       if (active(parent) && local(worker) && worker.agent === parent.agent && await membership(parent, sessionID)) return parent
     }
-    async function policy({ sessionID }) {
+    async function policy({ sessionID, reviewStarted }) {
       const run = runs.get(sessionID) ?? await workerRun(sessionID)
       if (run && !run.ended) {
         adapt(run)
-        return { mode: run.mode, parallel: run.parallel, adaptive: true }
+        const policy = { mode: run.mode, parallel: run.parallel, adaptive: true }
+        // A newly enabled team needs the earlier edits from this execution
+        // for its first independent review. Never include another turn's paths.
+        if (run.sessionID === sessionID && reviewStarted === run.started && run.reviewFiles.size) {
+          policy.reviewFiles = [...run.reviewFiles].map(file => path.relative(directory, file).replaceAll('\\', '/')).filter(visible)
+        }
+        return policy
       }
       const { mode, quiet } = settings(sessionID)
       return { mode, parallel: quiet ? 1 : modes[mode].parallel }
@@ -232,7 +241,7 @@ export default {
       // The RPC schema rejects own keys with undefined values, even in arrays.
       const summary = history.summary()
       for (const row of summary) if (row.tokens === undefined) delete row.tokens
-      return { sessionID, scope: parent ? 'worker' : 'chat', ...selected, note: hide ? '' : memory.note, runners: hide ? [] : memory.runners, repairs, pairs,
+      return { sessionID, scope: parent ? 'worker' : 'chat', teamCommands: true, ...selected, note: hide ? '' : memory.note, runners: hide ? [] : memory.runners, repairs, pairs,
         history: summary, symbolCount: run?.indexing && run.suggestions ? sources.get(sessionID)?.count ?? 0 : 0,
         count: index.files.length, partial: index.partial,
         indexing: !!run?.indexing, commands: Object.values(checks(index)),
@@ -434,10 +443,37 @@ export default {
     }
     await ctx.session.hook('title', beforeAuxiliary)
     await ctx.session.hook('compaction', beforeAuxiliary)
+    // A queued prompt can be cancelled or overtaken by steering. The plugins
+    // exchange only IDs and each consumes the request at delivery, so neither
+    // context hook depends on being registered first.
+    await ctx.session.hook('prompt', async ({ sessionID, messageID, prompt }) => {
+      if (!messageID || !requestsTeam(prompt?.text)) return
+      const current = await ctx.session.get({ sessionID }).catch(() => null)
+      if (!local(current) || current.metadata?.swarmOwner || current.time?.archived) return
+      let reply
+      try { reply = await swarm.request({ sessionID, messageID }, { signal: AbortSignal.timeout(5000) }) }
+      catch { /* A standalone or older Swarm cannot enable the pair. */ }
+      requests.set(messageID, { sessionID, accepted: reply?.sessionID === sessionID && reply.accepted === true })
+      if (requests.size > 256) requests.delete(requests.keys().next().value)
+    })
+    function delivered(event) {
+      if (!requests.size) return
+      const commands = []
+      let matched = false
+      for (const m of event.messages ?? []) {
+        const entry = requests.get(m.id)
+        if (m.role !== 'user' || entry?.sessionID !== event.sessionID) continue
+        requests.delete(m.id)
+        matched = true
+        if (entry.accepted) commands.push(m)
+      }
+      if (matched) return { accepted: commands.length > 0, commands }
+    }
     await ctx.session.hook('context', async event => {
+      const request = delivered(event)
       if (!['build', 'autopilot'].includes(event.agent)) return
       const { sessionID } = event, current = await ctx.session.get({ sessionID })
-      if (!local(current) || current.agent !== event.agent) return
+      if (!local(current) || current.agent !== event.agent || current.time?.archived) return
       const owner = current.metadata?.swarmOwner
       if (owner) {
         const parent = runs.get(owner)
@@ -468,6 +504,7 @@ export default {
           event.system.push({ type: 'text', text: `Accelerator ${parent.mode}: independently read the changed files for this review. Prior approvals and board reports cannot replace a fresh inspection.` })
           return
         }
+        if (link.council) return
         const query = canRead && parent.indexing && parent.suggestions ? question(event.messages) : ''
         const files = project.snapshot?.files
         // Worker prompts can include a long brief and board. Reuse the ranking
@@ -483,6 +520,27 @@ export default {
       }
       const started = current.time.busy
       if (!started || started <= (current.time.idle ?? 0)) return
+      if (request && !request.accepted) event.system.push({ type: 'text', text: 'Swarm could not accept the chat command. Report this limitation; do not claim Swarm and Maximum were activated.' })
+      if (request?.accepted) {
+        // Keep explicit quiet mode, indexing choices and the project budget.
+        await persist(old => {
+          const selected = settings(sessionID, old)
+          if (selected.mode === 'maximum') return old
+          return { ...old, chats: { ...old.chats, [sessionID]: { ...selected, mode: 'maximum' } } }
+        }).catch(() => event.system.push({ type: 'text', text: 'Maximum is active for this task only. Tell the user the chat setting could not be saved.' }))
+        notify(sessionID)
+      }
+      // One context may deliver several messages. Preserve restrictions on
+      // each command even when a later user message supplies the main query.
+      const applyCommands = run => {
+        if (!request?.accepted) return
+        const latest = event.messages.findLast(m => m.role === 'user')
+        for (const m of request.commands) if (m !== latest) {
+          const text = question([m])
+          run.request(text, true)
+          run.game ||= playing(text)
+        }
+      }
       let run = runs.get(sessionID), query
       if (!run || run.started !== started) {
         if (run?.started > started) return
@@ -493,15 +551,22 @@ export default {
         const baseline = baselines.get(sessionID)
         if (baseline?.started <= started) baselines.delete(sessionID)
         const selected = settings(sessionID)
-        run = new Task({ sessionID, started, agent: event.agent, directory, mode: selected.mode, checks: {}, hints: [], query,
-          swarm: false, suggestions: selected.suggestions, tokens: baseline?.started === started ? baseline.tokens : current.tokens })
+        run = new Task({ sessionID, started, agent: event.agent, directory, mode: request?.accepted ? 'maximum' : selected.mode, checks: {}, hints: [], query,
+          swarm: !!request?.accepted, suggestions: selected.suggestions, tokens: baseline?.started === started ? baseline.tokens : current.tokens })
         run.optimize = selected.optimize; run.game = playing(query); run.interest = interest(query)
+        applyCommands(run)
         adapt(run)
         const first = starts.get(sessionID)
         if (first?.created >= started) run.clocks.model.start(first.id, first.created)
         starts.delete(sessionID)
         runs.set(sessionID, run)
         run.ready = prepare(run, current, query)
+      } else if (request?.accepted && !run.ended && run.agent === current.agent) {
+        // Steering upgrades the live task, preserving checks, edits and usage.
+        run.mode = 'maximum'
+        run.swarm = true
+        run.request(question(event.messages), true)
+        applyCommands(run)
       }
       if (run.ended || run.agent !== current.agent) return
       if (run.ready) {
@@ -621,11 +686,13 @@ export default {
     })
     // OpenCode 2.6.7 filters file.edited out of server subscriptions. Invalidate
     // via execute.after above, plus the snapshot TTL for external edits.
-    const types = [...end, ...closed, 'session.step.started', 'session.step.streamed', 'session.step.ended', 'session.step.failed', 'session.usage.updated']
+    const types = [...end, ...closed, 'session.inbox.cancelled', 'session.step.started', 'session.step.streamed', 'session.step.ended', 'session.step.failed', 'session.usage.updated']
     void (async () => {
       for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
         const { type, data, created } = event
         const id = data.sessionID, run = runs.get(id)
+        if (type === 'session.inbox.cancelled') { requests.delete(data.inboxID); continue }
+        if (closed.includes(type)) for (const [key, request] of requests) if (request.sessionID === id) requests.delete(key)
         if (type === 'session.step.ended' || type === 'session.usage.updated') {
           const owner = run ?? links.get(id)?.run
           if (active(owner) && created >= owner.started) owner.usage.record(id, data.tokens,

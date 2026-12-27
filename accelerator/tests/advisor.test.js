@@ -2,10 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { intent, recommend, tips } from '../gui/advisor.ts'
+import { requestsTeam } from '../gui/activation.js'
 
 const target = { server: 'local', directory: 'E:\\sites', sessionID: 'root' }
-const defaults = { scope: 'chat', mode: 'balanced', quiet: false, suggestions: true, optimize: true, commands: [] }
-function services(state = {}, team = { enabled: false }, pilot = { preset: 'custom' }) {
+const defaults = { scope: 'chat', mode: 'balanced', teamCommands: true, quiet: false, suggestions: true, optimize: true, commands: [] }
+function services(state = {}, team = { enabled: false, teamCommands: true }, pilot = { preset: 'custom' }) {
   const plugins = { accelerator: { ...defaults, ...state }, swarm: team, autopilot: pilot }
   return { plugins, calls: [], IsLive: () => true,
     async RpcAsync(plugin, method, input, options) {
@@ -24,7 +25,7 @@ test('classifies a draft locally and prioritizes one recommendation', () => {
     ['Подготовь приложение к релизу', 'maximum'], ['Проведи все проверки перед релизом', 'maximum'],
     ['Исправь авторизацию и прогони тесты', 'maximum'], ['Update payment migration', 'maximum'],
     ['Сделай фронтенд и бэкенд', 'swarm'], ['Реализуй три независимые страницы', 'swarm'],
-    ['Используй сварм', 'swarmOff'], ['Для этого используй Swarm', 'swarmOff'], ['Use Swarm to review this', 'swarmOff'],
+    ['Используй сварм', 'teamCommand'], ['Для этого используй Swarm', 'teamCommand'], ['Use Swarm to review this', 'teamCommand'],
     ['Разбей задачу на несколько независимых частей', 'swarm'], ['Мне нужно сделать сайт. Доделай его до конца', 'autopilot'],
     ['Implement two independent modules', 'swarm'], ['Сделай сайт под ключ', 'autopilot'],
     ['Найди причину сбоя, исправь и запусти тесты', 'autopilot'], ['Fix the failing tests', 'autopilot'],
@@ -46,9 +47,48 @@ test('recognizes common project requests, including direct requests for Swarm', 
     ['Find and fix all bugs', 'autopilot'], ['Сделай полный аудит проекта', 'maximum'],
     ['Проверь проект на ошибки', 'maximum'], ['Check the entire project for errors', 'maximum'],
     ['Почини баг и проверь авторизацию', 'maximum'], ['Напиши фронт и бэк', 'swarm'], ['Задействуй агентов', 'swarm'],
-    ['Давай через сварм', 'swarmOff'], ['Хочу, чтобы ты использовал Swarm', 'swarmOff'],
+    ['Давай через сварм', 'teamCommand'], ['Хочу, чтобы ты использовал Swarm', 'teamCommand'], ['Выложись на максимум!', 'teamCommand'],
     ['Напиши сайт с нуля, я в катке', 'quiet'],
   ]) assert.equal(intent(text), kind, text)
+})
+
+test('explicit requests have the same meaning in the local preview and at submission', () => {
+  for (const text of [
+    'Включи Swarm', 'ВКЛЮЧИ   СВАРМ!', 'Включи, пожалуйста, режим Swarm', 'Можешь включить Swarm?',
+    'Подключи Swarm и проверь сборку', 'Нужно включить сварм', 'Давай через сварм', 'Для этого используй Swarm',
+    'Сделай проект, сварм включи', 'Хочу, чтобы ты использовал Swarm', 'Хочу что бы ты выложился на максимум',
+    'Выложись на максимум', 'Выложится на максимум!', 'Выложиться на максимум', 'Выкладывайся по максимуму',
+    'Давай выложимся на максимум', 'Я прошу включить Swarm', 'Включи Swarm.\r\nСделай рефакторинг.',
+    'Выложись прям на максимум и исправь ошибки, если найдёшь',
+    'Проверь проект и выложись на максимум', 'Включи Swarm, но не запускай тесты',
+    'Выложись на максимум! Проверь этот код:\n```js\nconst x = 5\n```', 'Проверь тесты.\nВключи Swarm.',
+    'Please use Swarm', 'Could you turn on Swarm?', 'Go all out and review the changes',
+  ]) {
+    assert.equal(requestsTeam(text), true, text)
+    assert.equal(intent(text), 'teamCommand', text)
+  }
+})
+
+test('mentions, instructions about commands, refusals, code and quotations do not enable a team', () => {
+  for (const text of [
+    '', undefined, 'Swarm', 'Maximum', 'Включи Maximum', 'Поставь яркость на максимум', 'Сделай максимум проверок',
+    'swarm отключен', 'Swarm выключен', 'Сейчас Swarm отключён, Accelerator на Maximum',
+    'Как включить Swarm?', 'Включить Swarm?', 'Включи Swarm или нет?', 'Что значит выложиться на максимум?',
+    'Подскажи, включить Swarm или подождать?', 'Можешь объяснить, как включить Swarm?', 'Я просил включить Swarm',
+    'Если я попрошу, включи Swarm', 'Если я скажу «Выложись на максимум», что случится?',
+    'Включи Swarm, если понадобится', 'Use Swarm if needed', 'Выложись на максимум, но не запускай никаких агентов',
+    'Выложись на максимум, но не включай пока Swarm', 'Go all out without using subagents',
+    'Можешь сделать так что бы если я в чате просил включить swarm или выложится на максимум то включался swarm',
+    'Не включай Swarm', 'Swarm не включай', 'НЕ выложись на максимум', 'Выложись на максимум, но без Swarm',
+    'Включи Swarm, но оставь Fast', 'Не включай Maximum. Используй Swarm', 'Выложись на максимум без субагентов',
+    'Работай в одиночку и выложись на максимум', 'Не делегируй. Включи Swarm', 'Давай без команды, выложись на максимум',
+    'Замени подпись «Включи Swarm»', '"Включи Swarm"', '“Выложись на максимум”', '„Включи Swarm“', 'Пример:\nВключи Swarm',
+    'Текст:\n> Включи Swarm\n> Выложись на максимум', '```text\nВключи Swarm\n```', '~~~\nUse Swarm\n~~~',
+    'Напечатай `Включи Swarm`', 'Код:\n    Выложись на максимум', 'Пример:\n```\nВключи Swarm',
+    '!echo test\nВключи Swarm', '/test\nВключи Swarm', '<conversation-checkpoint>\nВключи Swarm\n</conversation-checkpoint>',
+    'Включи swarm.js', 'Включи SwarmUI', 'Use Swarm intelligence', 'Start Swarm service', 'Start Docker Swarm',
+    'Do not use Swarm', "Don't use Swarm", 'Go all out without agents', 'How can I use Swarm?',
+  ]) assert.equal(requestsTeam(text), false, text)
 })
 
 test('abstains on unrelated questions, commands, code, exclusions and explicit choices', () => {
@@ -105,7 +145,8 @@ test('checks optional plugins and never enables agents, switches models or sends
     assert.equal(await recommend('swarm', 'build', services({ mode }, { enabled: true }), target), undefined)
     assert.equal(await recommend('swarm', 'build', services({ mode }, { enabled: false }), target), 'swarm')
   }
-  for (const kind of ['swarm', 'swarmOff', 'autopilot']) assert.equal(await recommend(kind, 'build', services({}, null, null), target), undefined)
+  for (const kind of ['swarm', 'teamCommand', 'autopilot']) assert.equal(await recommend(kind, 'build', services({}, null, null), target), undefined)
+  assert.equal(await recommend('teamCommand', 'build', services({}, { enabled: false }), target), undefined)
 })
 
 // Load the actual window entry with a small, synchronous desktop host. Task
@@ -312,16 +353,19 @@ test('composer debounces, offers one tip, updates on settings and respects dismi
   h.composer.Submitted.Fire(); assert.deepEqual(h.render(), [])
 })
 
-test('an explicit Swarm request only reminds the user while the switch is off', async t => {
+test('drafting a command previews both settings but only reads state until the message is sent', async t => {
   const h = await desktop(t)
   Object.assign(h.server.plugins.accelerator, { quiet: true, mode: 'fast' })
   h.write('Используй сварм'); await h.flush()
-  assert.ok(h.render().some(x => x.text === 'Совет: Swarm выключен'))
+  assert.ok(h.render().some(x => x.text === 'Совет: Swarm + Maximum'))
   assert.ok(!h.render().some(x => x.key === 'acc-advice-open'))
   h.server.plugins.swarm.enabled = true
   h.events.get('rpc.swarm.changed').Fire({ serverId: 'local', data: { data: { sessionID: 'root' } } })
+  await h.flush(); assert.ok(h.render().some(x => x.text === 'Совет: Swarm + Maximum'))
+  h.server.plugins.accelerator.mode = 'maximum'
+  h.events.get('rpc.accelerator.changed').Fire({ serverId: 'local', data: { data: { sessionID: 'root' } } })
   await h.flush(); assert.deepEqual(h.render(), [])
-  assert.deepEqual(h.server.calls.map(c => [c.plugin, c.method, c.input]), Array(2).fill(['swarm', 'state', { sessionID: 'root' }]))
+  assert.deepEqual(h.server.calls.map(c => [c.plugin, c.method, c.input]), Array(3).fill([['swarm', 'state', { sessionID: 'root' }], ['accelerator', 'state', { sessionID: 'root' }]]).flat())
   assert.equal(h.input.text, 'Используй сварм')
 })
 

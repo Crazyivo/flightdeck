@@ -14,6 +14,7 @@ $installer = Join-Path $pack 'Plugins.ps1'
 $env:USERPROFILE = Join-Path $temp 'Test User'
 $env:XDG_CONFIG_HOME = Join-Path $temp 'Test Config'
 $root = Join-Path $env:XDG_CONFIG_HOME 'opencode\plugins'
+$fileCount = 75
 function Expect-Conflict($action) {
     try { & $installer $action } catch {
         if ($_.Exception.Message -match 'left intact') { return }
@@ -27,6 +28,7 @@ function Assert-Package($folder, $count) {
     if ($contents.Count -ne $count) { throw 'Unexpected package contents' }
     foreach ($file in $contents) {
         $rel = $file.FullName.Substring($source.Length + 1)
+        if ($file.Name -match '^(backend\.json|\.env.*|\.flightdeck-vector|\.opencode-plugin-pack)$') { throw "Unexpected profile data: $rel" }
         $installed = Join-Path $root $rel
         $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
         if ((Get-FileHash -LiteralPath $installed).Hash -ne $hash) { throw "Bad file: $rel" }
@@ -47,7 +49,7 @@ try {
     [IO.Directory]::Move((Join-Path $root 'token-meter'), (Join-Path $root 'unrelated'))
     & $installer Install
     & $installer Install
-    Assert-Package $pack 52
+    Assert-Package $pack $fileCount
     node (Join-Path $PSScriptRoot 'installed.mjs') $root
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve installed plugins' }
     $changed = Join-Path $root 'token-meter\metrics.ts'
@@ -57,6 +59,23 @@ try {
     [IO.File]::Copy((Join-Path $pack 'plugins\token-meter\metrics.ts'), $changed, $true)
     & $installer Uninstall
     & $installer Uninstall
+    # Standalone copies have different ownership. Keep both on install and removal.
+    $vector = Join-Path $root 'vector'
+    $mirofish = Join-Path $root 'mirofish'
+    [void][IO.Directory]::CreateDirectory($vector)
+    [void][IO.Directory]::CreateDirectory($mirofish)
+    [IO.File]::WriteAllText((Join-Path $vector '.flightdeck-vector'), 'standalone')
+    [IO.File]::WriteAllText((Join-Path $mirofish 'backend.json'), 'private')
+    & $installer Install
+    if (!(Test-Path -LiteralPath (Join-Path $root 'swarm\server.js'))) { throw 'Missing core plugin' }
+    & $installer Uninstall
+    if ([IO.File]::ReadAllText((Join-Path $vector '.flightdeck-vector')) -ne 'standalone' -or
+        [IO.File]::ReadAllText((Join-Path $mirofish 'backend.json')) -ne 'private') { throw 'Standalone configuration changed' }
+    foreach ($folder in $vector,$mirofish) {
+        if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 1) { throw 'Standalone plugin modified' }
+        Remove-Item -LiteralPath $folder -Recurse -Force
+    }
+    Write-Host 'PASS: standalone Vector and MiroFish preserved'
     if ($PreviousZip) {
         $previous = (Resolve-Path -LiteralPath $PreviousZip).Path
         switch ((Get-FileHash -LiteralPath $previous).Hash) {
@@ -68,6 +87,10 @@ try {
             '28c2da5044f5ed3568876bd1466981b9391a7de4845609fcf116511fe4ab9956' { $from = '0.5.2'; $count = 38 }
             'd121db9c877dc517e8272eb0cb162eccb1ae644ffc38bc8b6c0d611a7ac4d2ec' { $from = '0.6.0'; $count = 45 }
             '6b682f404e6cec6a87b9746f639802dc85e9f0ab4bfd2d5cbf75e1b2341fb537' { $from = '0.6.1'; $count = 45 }
+            '5a7f3cef2fae2f874ada88e8a52b7dde64b37b08fbcfff595cf9e94391b73c3c' { $from = '0.8.0'; $count = 52 }
+            'ad7cb7482c5992d5571f05b5e7b18d2fe506816e60ee7f245685b0afe2cb6d6f' { $from = '0.8.1'; $count = 52 }
+            'd42cf655f601eb6cff508fcfd68823381303983a728a689c74d3b556052dfbed' { $from = '0.9.0'; $count = 53 }
+            '66f8bb4acaaf903dbb3a3ebcb219740d95c238932f8f07347c15aa2a3fe55b55' { $from = '0.10.0'; $count = 55 }
             default { throw 'Unknown previous release archive' }
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)
@@ -75,25 +98,30 @@ try {
         $oldInstaller = Join-Path $old 'Plugins.ps1'
         $config = Join-Path (Split-Path $root) 'opencode.jsonc'
         [IO.File]::WriteAllText($config, '{"plugins":[]}')
-        $vector = Join-Path $root 'vector'
-        [void][IO.Directory]::CreateDirectory($vector)
-        [IO.File]::WriteAllText((Join-Path $vector 'server.js'), 'existing')
+        $otherPlugin = Join-Path $root 'another-plugin'
+        [void][IO.Directory]::CreateDirectory($otherPlugin)
+        [IO.File]::WriteAllText((Join-Path $otherPlugin 'server.js'), 'existing')
         & $oldInstaller Install
-        # Swarm and Cortex have changed. Preflight must leave the old pack intact.
-        Expect-Conflict Install
+        if ($from -eq '0.10.0') {
+            # All seven plugins match. This adds only the two new plugins.
+            & $installer Install
+            Assert-Package $pack $fileCount
+        } else {
+            Expect-Conflict Install
+        }
         Assert-Package $old $count
-        if (Test-Path -LiteralPath (Join-Path $root 'injector')) { throw 'Partial upgrade' }
+        if ($count -lt 52 -and (Test-Path -LiteralPath (Join-Path $root 'injector'))) { throw 'Partial upgrade' }
         & $oldInstaller Uninstall
         & $installer Install
-        Assert-Package $pack 52
+        Assert-Package $pack $fileCount
         & $installer Uninstall
         if (Test-Path -LiteralPath (Join-Path $root 'cortex')) { throw 'Cortex still installed' }
         if (Test-Path -LiteralPath (Join-Path $root 'injector')) { throw 'Injector still installed' }
         & $oldInstaller Install
         Assert-Package $old $count
         & $oldInstaller Uninstall
-        if ([IO.File]::ReadAllText($config) -ne '{"plugins":[]}' -or [IO.File]::ReadAllText((Join-Path $vector 'server.js')) -ne 'existing') { throw 'Profile changed' }
-        Remove-Item -LiteralPath $vector -Recurse -Force
+        if ([IO.File]::ReadAllText($config) -ne '{"plugins":[]}' -or [IO.File]::ReadAllText((Join-Path $otherPlugin 'server.js')) -ne 'existing') { throw 'Profile changed' }
+        Remove-Item -LiteralPath $otherPlugin -Recurse -Force
         Write-Host "PASS: $from -> $version -> $from, verified files and markers, config and unrelated plugin preserved"
     }
     if (@(Get-ChildItem -Force -LiteralPath $root).Count -ne 1 -or [IO.File]::ReadAllText((Join-Path $root 'unrelated\init.ts')) -ne 'existing') { throw 'Bad cleanup' }
@@ -101,7 +129,7 @@ try {
     & $installer Install
     if (!(Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.config\opencode\plugins\mission-control\plugin.toml'))) { throw 'Wrong default path' }
     & $installer Uninstall
-    Write-Host 'PASS: checksum, paths, 52 files, server imports, conflicts, repeated install/removal, unrelated plugins'
+    Write-Host "PASS: checksum, paths, $fileCount files, server imports, conflicts, repeated install/removal, unrelated plugins"
 } finally {
     $env:XDG_CONFIG_HOME = $beforeConfig
     $env:USERPROFILE = $beforeHome

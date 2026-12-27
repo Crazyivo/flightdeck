@@ -108,14 +108,14 @@ export default plugin.defineWindow((ctx) => {
     if (data.pending) return
     if (data.closing) {
       data.closing = false
-      if (data.board.enabled) { action(t, "disable"); return }
+      if (data.board.enabled && data.board.phase !== "paused") { action(t, "disable"); return }
     }
     if (!data.refresh || data.reading) return
     const reveal = data.reveal
     data.refresh = data.reveal = false
     sync(t, reveal)
   }
-  function action(t: Target, op: "enable" | "disable" | "stop" | "post", text = "") {
+  function action(t: Target, op: "enable" | "disable" | "stop" | "post" | "pause" | "resume", text = "") {
     const data = get(t)
     if (data.pending) { if (op === "disable") data.closing = true; return }
     const page = data.page, to = page === "board" ? "all" : page
@@ -124,6 +124,16 @@ export default plugin.defineWindow((ctx) => {
       if (op === "post") {
         data.board.posts.push({ kind: "message", from: "user", to: [to], text })
         editor.SetText(""); changed.Fire()
+      } else if (op === "pause" || op === "resume") {
+        if (op === "resume") data.board = fixture(System.Now())
+        else {
+          data.board.phase = "paused"
+          for (const p of data.board.people) if (p.state === "working" || p.state === "waiting") {
+            p.state = "waiting"; p.waiting = "На паузе"; p.recovery = undefined; p.endedAt = System.Now()
+          }
+          if (data.board.slots) data.board.slots.running = data.board.slots.free = 0
+        }
+        changed.Fire()
       } else if (op === "stop") {
         data.board.phase = "stopped"
         for (const p of data.board.people) if (p.state !== "done") { p.state = "stopped"; p.endedAt = System.Now() }
@@ -247,7 +257,7 @@ export default plugin.defineWindow((ctx) => {
     mobile: { kind: "tab", title: "Swarm", order: 5 },
     onClose(props) {
       const t = Sessions.Routed()
-      if (t?.id === props.sessionId && get(t).board.enabled) action(t, "disable")
+      if (t?.id === props.sessionId && get(t).board.enabled && get(t).board.phase !== "paused") action(t, "disable")
     },
     render(view, props) {
       const t = Sessions.Routed()
@@ -281,6 +291,8 @@ export default plugin.defineWindow((ctx) => {
           if (data.board.phase === "running" && data.board.slots?.available) show("core", true, "Добавь агента для ")
         },
         compose: () => { if (visible()) Composer.Focus() }, stop: () => { if (visible()) action(t, "stop") },
+        pause: () => { if (visible() && data.board.phase === "running") action(t, "pause") },
+        resume: () => { if (visible() && data.board.phase === "paused") action(t, "resume") },
         send: () => { if (visible() && editing === data) action(t, "post", editor.Text()) }, retry: () => { if (visible()) sync(t) },
       }))
     },

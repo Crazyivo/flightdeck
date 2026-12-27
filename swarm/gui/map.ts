@@ -85,7 +85,7 @@ function avatar(view: View, p: Person, index: number, size: number) {
 
 // Keep positions stable across status changes. The outer rows curve in towards the hub.
 export function orbit(count: number, width: number, available: number) {
-  const size = width < 340 ? 44 : width < 460 || (count > 7 && available < 560) ? 52 : 60
+  const size = width < 340 || (count > 6 && available < 420) ? 44 : width < 460 || (count > 6 && available < 560) ? 52 : 60
   const rows = Math.ceil(count / 2), label = 40
   const hub = width < 280 ? 60 : width < 340 ? 72 : width < 460 ? 86 : 100
   const height = Math.max(200, (size + label + 10) * rows + 18, Math.min(available, [0, 304, 390, 460, 558, 624][rows]))
@@ -147,7 +147,7 @@ export function swarm(view: View, board: Board, width: number, available: number
     const press = view.Handler(() => open(p.name, false)), status = workerStatus(board, p)
     const { w, h } = point
     const title = w < 92 || board.people.some(o => o !== p && o.role === p.role) ? p.focus : p.role
-    const label = `${p.role} · ${p.focus} · ${status.text}`
+    const label = `${p.role} · ${p.focus} · ${status.text}${p.effort ? ' · ' + p.effort.toUpperCase() : ''}`
     return ui.dropZone({ key: "drop-" + p.name, group, disabled: !live || !acceptsNote(p), w, h,
       pin: { left: point.x - w / 2, top: point.y - size / 2 }, onDrop: view.Handler(() => open(p.name, true)) }, [
       ui.frame({ key: "member-" + p.name, w, h, align: "center", direction: "col", radius: 10, hover: view.dark ? "#FFFFFF0D" : "#0000000A",
@@ -238,6 +238,7 @@ export function graph(view: View, board: Board, width: number, open: Open, selec
   const latest = board.posts.slice().reverse().find(p => p.kind === "message" && p.to.length === 1 && points.has(p.from) && points.has(p.to[0]))
   for (const p of board.people) {
     for (const id of p.after.length ? p.after : ["core"]) connect(id, p.name)
+    if (p.helping && p.state === "working") connect(p.name, p.helping, true)
     if (!board.people.some(o => o.after.includes(p.name))) connect(p.name, "core")
   }
   if (latest) connect(latest.from, latest.to[0], true)
@@ -258,7 +259,7 @@ export function graph(view: View, board: Board, width: number, open: Open, selec
       ui.col({ w: textWidth, gap: 2 }, [
         ui.text(p.role, { size: stack ? 11 : 12, color, weight: "semibold", truncate: true, textAlign: stack ? "center" : "start", w: "full" }),
         ui.text(p.focus, { size: 11, color: active ? c.text : c.dim, truncate: true, textAlign: stack ? "center" : "start", w: "full" }),
-        ui.text(status.short, { size: 11, color: c.dim, truncate: true, textAlign: stack ? "center" : "start", w: "full" }),
+        ui.text(active && p.helping ? `→ @${p.helping}` : status.short, { size: 11, color: c.dim, truncate: true, textAlign: stack ? "center" : "start", w: "full" }),
       ]),
       p.state === "done" && ui.icon("check", { size: 11, color: c.text, pin: { top: 6, right: 6 } }),
       (p.state === "error" || p.state === "stopped") && ui.text("!", { color: c.fg, pin: { top: 4, right: 7 } }),

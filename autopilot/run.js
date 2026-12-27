@@ -91,7 +91,7 @@ export class Run {
       if (edits.has(tool)) this.checks.clear()
       return
     }
-    const assigned = tool === 'swarm' && ['add', 'reassign'].includes(input?.action)
+    const assigned = tool === 'swarm' && ['add', 'reassign', 'council', 'resume'].includes(input?.action)
     if ((assigned || tool === 'swarm' && input?.action === 'review') && status === 'completed') this.hasTeam = true
     if (tool === 'question' || status === 'error') this.paused = true
     if (this.phase !== 'check') return

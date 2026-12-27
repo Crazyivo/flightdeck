@@ -1,19 +1,23 @@
 {
   "name": "flightdeck",
-  "version": "0.8.0",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
     "test": "node --test",
     "benchmark": "node scripts/benchmark.mjs",
-    "typecheck": "tsc --noEmit",
-    "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/context.js && node --check accelerator/insights.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/adaptive.js && node --check swarm/server.js && node --check cortex/memory.js && node --check cortex/server.js && node --check injector/server.js && npm run typecheck"
+    "typecheck": "tsc --noEmit && tsc -p vector",
+    "build": "node --check accelerator/project.js && node --check accelerator/discovery.js && node --check accelerator/context.js && node --check accelerator/insights.js && node --check accelerator/run.js && node --check accelerator/server.js && node --check autopilot/run.js && node --check autopilot/server.js && node --check swarm/team.js && node --check swarm/adaptive.js && node --check swarm/checkpoint.js && node --check swarm/intelligence.js && node --check swarm/server.js && node --check cortex/memory.js && node --check cortex/server.js && node --check injector/server.js && node --check mirofish/server.js && node --check mirofish/chat.js && node --check mirofish/review.js && node --check mirofish/engine.js && npm run typecheck && node scripts/vector.mjs"
   },
   "devDependencies": {
     "@opencode/ai": "2.6.7",
     "@opencode/plugin": "2.6.7",
     "@opencode/schema": "2.6.7",
-    "typescript": "5.9.3"
+    "@types/node": "26.6.12",
+    "esbuild": "0.27.7",
+    "htmlparser2": "10.1.0",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
   }
 }

@@ -222,9 +222,8 @@ export class Task {
       if (!names.length || names.some(({ file }) => !docs.test(file))) this.changed = true
       for (const { file: f, removed } of names) {
         if (!visible(f)) continue
-        // The first Swarm state lookup can fail. Preserve the full review
-        // scope even when the team is confirmed only after these edits.
-        if (ok && this.mode === 'maximum' && !docs.test(f)) {
+        // Swarm can be confirmed or Maximum requested after these edits.
+        if (ok && !docs.test(f)) {
           const key = normalize(path.resolve(this.directory, f))
           if (removed) this.reviewFiles.delete(key)
           else this.reviewFiles.add(key)
@@ -258,6 +257,18 @@ export class Task {
     // A successful coordinator operation also proves Swarm was active if
     // its state RPC is still unavailable. Never lift this requirement mid-turn.
     if (ok && (e.tool === 'swarm' || e.tool === 'swarm_wait')) this.swarm = true
+    if (ok && e.tool === 'swarm' && e.input?.action === 'resume') {
+      const files = e.result?.metadata?.swarmResumeFiles
+      if (Array.isArray(files)) {
+        const previous = files.filter(file => visible(file) && !docs.test(file))
+        if (previous.length) {
+          this.invalidate()
+          this.changed = true
+          for (const file of previous) this.reviewFiles.add(normalize(path.resolve(this.directory, file)))
+          this.update(this.checks)
+        }
+      }
+    }
     if (e.tool === 'autopilot' && e.input?.action === 'plan' && ok && Array.isArray(e.input.plan)) this.request(e.input.plan.join('\n'))
     if (e.tool === 'autopilot' && ['check', 'fail', 'blocked'].includes(e.input?.action) && ok) this.invalidate()
     // A stale result cannot certify the new revision. A denial still applies

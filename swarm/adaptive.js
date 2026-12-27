@@ -25,7 +25,7 @@ function median(values) {
 
 // Compare wall time within one task shape. Prefer repeatable results over
 // a single lucky run. Within 10% of the fastest, favor lower cost / fewer slots.
-function suggest(rows, parallel) {
+export function suggest(rows, parallel) {
   const teams = []
   for (let size = 1; size <= parallel; size++) {
     const runs = rows.filter(r => r.size === size)

@@ -1,4 +1,5 @@
 import type { State } from "./view"
+import { requestsTeam } from "./activation.js"
 
 export const tips = {
   quiet: ["Тихий режим", "Чтобы снизить нагрузку, запускай проверки и задания Swarm по очереди. Режим сохранится в этом чате."],
@@ -6,7 +7,7 @@ export const tips = {
   balanced: ["Balanced", "После правок пригодятся тесты, проверка типов и сборка, если они есть в проекте."],
   maximum: ["Maximum", "Для важных изменений включи все доступные проверки. С активным Swarm добавится независимое ревью за дополнительные токены."],
   swarm: ["Swarm", "Включи Swarm под полем ввода для независимых задач. Команду можно расширить по ходу работы. Каждый исполнитель расходует токены."],
-  swarmOff: ["Swarm выключен", "Включи Swarm под полем ввода до отправки. Текст запроса сам по себе не запускает команду. Агенты расходуют токены."],
+  teamCommand: ["Swarm + Maximum", "Когда сообщение дойдёт до модели, оба режима включатся в этом чате. Исполнители и ревьюер расходуют дополнительные токены."],
   autopilot: ["AutoPilot", "Выбери AutoPilot в меню Build для работы по плану с проверкой и исправлениями. Перед отправкой проверь бюджет."],
   meter: ["Token Meter", "Посмотри расход токенов, время ответа и статистику моделей в этом чате."],
   mission: ["Mission Control", "В одном окне видны активные чаты, исполнители и задачи, которые ждут ответа."],
@@ -23,16 +24,12 @@ const maxDraft = 4000
 export function intent(draft: string): Intent | undefined {
   if (draft.length > maxDraft) return
   const text = draft.trim().toLowerCase().replace(/\s+/g, " ")
-  if (!text || /^[!/<>]/.test(text) || /```|~~~/.test(text)) return
+  if (!text || /^[!/<]/.test(text)) return
   // Respect explicit choices and opt-outs, including requests about usage.
   if (/без (советов|плагинов|ускорителя)|не (предлагай|советуй|меняй режим|включай|переключай|показывай)|\b(no suggestions|no plugins|do not|don['’]t|never)\b/.test(text)) return
-  if (/\bswarm\b|сварм/.test(text)) {
-    // A direct request warrants a switch reminder even in quiet mode.
-    // A mention, a question or a refusal must not suggest enabling the team.
-    if (/\?|(^|\s)(не|без) |\b(no|without|avoid|skip)\b|^(как |что |если |объясни|расскажи|how |what |if |explain )/.test(text)) return
-    if (/(^|\s)(используй|задействуй|включи|подключи|запусти|давай через|сделай через|хочу,? что ?бы ты использовал|use|enable|start) (плагин |the )?(swarm\b|сварм(?![а-яё]))/.test(text)) return "swarmOff"
-    return
-  }
+  if (requestsTeam(draft)) return "teamCommand"
+  if (/^>|```|~~~/.test(text)) return
+  if (/\bswarm\b|сварм/.test(text)) return
   if (/\b(accelerator|autopilot|maximum|balanced|fast|token meter|mission control)\b/.test(text)) return
   if (/^(сколько |покажи |како[йе] |какие |расход |статистик|how many |what |show |list |token usage|active )/.test(text)) {
     if (/сколько .*токен|расход токен|статистик[ау] (моделей|токен)|token usage|how many tokens/.test(text)) return "meter"
@@ -91,9 +88,12 @@ export async function recommend(want: Intent | undefined, agent: string, server:
   if (!want) return
   if (want === "meter") return t.sessionID ? want : undefined
   if (want === "mission") return want
-  if (want === "swarmOff") {
-    const team = await status<{ sessionID: string; enabled: boolean }>(server, t, "swarm")
-    return team?.enabled === false ? want : undefined
+  if (want === "teamCommand") {
+    if (!["build", "autopilot"].includes(agent)) return
+    const team = await status<{ sessionID: string; enabled: boolean; teamCommands?: boolean }>(server, t, "swarm")
+    if (!team?.teamCommands) return
+    const state = await status<State>(server, t, "accelerator")
+    return state?.teamCommands && state.scope === "chat" && (!team.enabled || state.mode !== "maximum") ? want : undefined
   }
   if (want === "autopilot") {
     if (agent !== "build") return

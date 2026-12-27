@@ -26,6 +26,21 @@ test('Swarm capacity varies independently of path budgets and recovers after pre
   }
 })
 
+test('only confirmed resume restores source inspection and invalidates checks made before continuation', () => {
+  const run = task({ mode: 'maximum', query: 'Run tests' })
+  const result = { metadata: { swarmResumeFiles: ['cart.js', '../outside.js', '.env', 'readme.md', 'cart.js'] } }
+  shell(run, checks.test)
+  call(run, 'swarm', { action: 'status' }, { result })
+  call(run, 'swarm', { action: 'resume' }, { result, status: 'error' })
+  assert(!run.changed); assert(run.passed.has('test'))
+  call(run, 'swarm', { action: 'resume' }, { result })
+  assert(run.needsReview); assert.equal(run.reviewFiles.size, 1); assert(!run.reviewedBy('reviewer'))
+  assert.deepEqual(run.pending, Object.keys(checks))
+  call(run, 'swarm', { action: 'review' })
+  call(run, 'read', { path: 'cart.js' }, { sessionID: 'reviewer' })
+  assert(run.reviewedBy('reviewer'))
+})
+
 test('modes choose progressive checks; explicit requirements always apply', () => {
   for (const [mode, names] of [['fast', ['test']], ['balanced', ['test', 'typecheck', 'build']], ['maximum', Object.keys(checks)]]) {
     const run = task({ mode }); call(run, 'write', { path: 'cart.js' })

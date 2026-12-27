@@ -7,6 +7,7 @@ export type Actions = {
   page: string; tab: Tab; cursor?: number; editor: Editor; offline: boolean; pending: boolean; error: string
   show: (name: string, focus?: boolean) => void; seek: (index: number) => void; compose: () => void
   now: number; requestAgent: () => void; send: () => void; stop: () => void; retry: () => void
+  pause: () => void; resume: () => void
 }
 
 const kinds = { brief: "Задание", message: "Сообщение", notice: "Объявление", handoff: "Передано", result: "Результат", error: "Ошибка" }
@@ -81,10 +82,32 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
   const canAdd = b.phase === "running" && (b.slots?.available ?? 0) > 0
   const status = {
     ready: "Жду задачу", planning: "Координатор изучает задачу", done: b.people.some(p => p.state === "error") ? "Есть ошибки. Проверь доску" : empty ? "Координатор ответил сам" : "Работа завершена",
-    stopped: "Работа остановлена", error: "Проверь сообщения на доске",
+    stopped: "Работа остановлена", error: "Проверь сообщения на доске", paused: "На паузе · продолжение запустит новый запрос в этом чате",
     running: running.length > 1 ? "Агенты работают параллельно" : running.length ? `В работе: ${running[0].focus}` :
       b.people.some(p => p.state === "waiting") ? "Задания ожидают запуска" : "Координатор проверяет результаты",
   }[b.phase]
+  function progress() {
+    const info = b.progress
+    if (!info?.total) return null
+    const links = b.people.filter(p => p.helping && p.state === "working").map(p => `@${p.name} → @${p.helping}`)
+    return ui.col({ w: "full", gap: 5, role: "status", key: "team-progress" }, [
+      ui.text(`Выполнено поручений: ${info.completed} из ${info.total}`, { color: c.text, size: 12, tabular: true, wrap: true, w: "full" }),
+      ui.row({ w: "full", gap: 2 }, Array.from({ length: info.total }, (_, i) => ui.box({ grow: 1, h: 3, fill: i < info.completed ? c.fg : c.wire }))),
+      links.length > 0 && muted("Помощь: " + links.join(", ")),
+    ])
+  }
+  function checks() {
+    const labels = { pending: "Ожидает проверки", passed: "Подтверждено", failed: "Ошибка", blocked: "Заблокировано" }
+    return ui.col({ w: "full", gap: 8 }, [
+      !!b.budget && muted(`Осталось: ${b.budget.tokens} токенов · ${b.budget.steps} шагов. Резерв: ${b.budget.reserve}.`),
+      !!b.requirements?.length && heading("Требования"),
+      ...(b.requirements ?? []).map(r => ui.col({ w: "full", gap: 3 }, [
+        ui.text(r.text, { w: "full", wrap: true, size: 13, color: c.fg }), muted(labels[r.status] + (r.evidence ? " · " + r.evidence : "")),
+      ])),
+      !!b.facts?.length && heading("Память команды"),
+      ...(b.facts ?? []).map(f => muted(`@${f.from} · ${f.text}`)),
+    ])
+  }
   function tab(id: Tab) {
     const selected = a.tab === id, press = view.Handler(() => a.show(id)), color = selected ? c.field : c.text
     return ui.frame({ key: "tab-" + id, h: 29, px: width < 260 ? 3 : width < 320 ? 5 : 10, direction: "row", center: true, gap: 6,
@@ -187,10 +210,10 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
       !!review && ui.text(`Тестировщик: ${review}`, { color: c.text, size: 12, w: width - pad * 2, wrap: true, textAlign: "center" }),
       b.phase === "ready" && props.placement === "side" && ui.button({ key: "swarm-compose", text: "Перейти в чат", icon: "arrow-left", variant: "outline", onPress: a.compose }),
     ])
-    const extra = (b.slots ? 34 : 0) + (review ? 24 : 0) + (assignments.length ? 34 : 0)
+    const extra = (b.slots ? 34 : 0) + (review ? 24 : 0) + (assignments.length ? 34 : 0) + (b.progress?.total ? 40 : 0)
     return ui.col({ w: field, fill: c.field, pb: 6 }, [
       ui.col({ w: "full", px: pad, pt: 14, pb: 6, gap: 6 }, [
-        heading(b.title || "Команда"), capacity(), summary(view, b, field - 2 * pad),
+        heading(b.title || "Команда"), progress(), capacity(), summary(view, b, field - 2 * pad),
         !!review && muted(`Тестировщик: ${review}`), assignments.length > 0 && journalLink(),
       ]),
       a.tab === "map:links" ? graph(view, b, field, a.show, a.page) : swarm(view, b, field, props.height - (split ? 182 : narrow ? 313 : 290) - extra, a.show, a.page),
@@ -209,15 +232,25 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
       ]),
       stats.length > 0 && ui.row({ key: "worker-metrics", w: "full", gap: 10, wrap: true, role: "group", label: "Последний запуск и общий расход" },
         stats.map(text => ui.text(text, { color: c.text, tabular: true, size: 12 }))),
+      !!member?.recovery && muted("Причина автоповтора: " + member.recovery.reason),
+      !!member?.effortReason && ui.col({ w: "full", gap: 4 }, [
+        ui.text(`Effort · ${member.effort && member.effort !== "default" ? member.effort.toUpperCase() : "Как в чате"}${member.nextEffort ? " → " + member.nextEffort.toUpperCase() : ""}`, { w: "full", size: 13, weight: "semibold", wrap: true, color: c.fg }),
+        muted(member.effortReason),
+      ]),
+      !!member?.instructions && muted("Специализация: " + member.instructions),
+      !!member?.criteria && muted("Критерий: " + member.criteria),
+      !!member?.helping && muted("Помощь: @" + member.helping),
+      !!member?.checkFor && muted("Перекрёстная проверка: @" + member.checkFor),
+      !!member?.council && muted("Консилиум · независимое мнение"),
       !!member?.after.length && muted("Зависит от: " + member.after.map(name).join(", ")),
-      !!assignment?.reason && assignment.kind !== "add" && muted("Причина: " + assignment.reason),
+      !!assignment?.reason && muted("Причина: " + assignment.reason),
       !!member?.files.length && muted("Файлы: " + member.files.join(", ")),
       director && !split && capacity(),
       !!review && (director || member?.reviewer || (!!b.reviewerID && member?.sessionID === b.reviewerID)) && muted(`Тестировщик: ${review}`),
       director && muted("Распределяет задачи, проверяет результаты и отвечает в чате."),
       director && !!b.slots && muted(`Работают: ${b.slots.running} · Свободно для запуска: ${b.slots.free}`),
       director && !!b.parallel && muted(`Одновременно: до ${b.parallel}.${b.peak != null ? ` Пик: ${b.peak}.` : ""} Объединено повторных запросов: ${b.merged ?? 0}.`),
-      director && assignments.length > 0 && journal(),
+      director && checks(), director && assignments.length > 0 && journal(),
       divider(),
       member && ui.text(member.brief, { size: 13, lineHeight: 20, color: c.fg, wrap: true, w: "full", selectable: true }),
     ])
@@ -231,13 +264,16 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
     ])
   }
   return ui.col({ w: "full", h: "full", fill: c.bg, align: "center", clip: true }, [
-    ui.row({ w: width, align: "center", gap: width < 260 ? 3 : 8, px: pad, py: 10 }, [
+    ui.row({ w: width, align: "center", gap: width < 260 ? 3 : 8, px: pad, py: 10, wrap: true }, [
       detail && !split ? back() :
         ui.row({ gap: 2, pad: 3, radius: 9, fill: c.field, border: c.line, role: "group", label: "Просмотр" }, [tab("map"), !empty && tab("map:links"), tab("board")]),
       ui.box({ grow: 1 }),
+      b.phase === "running" && !empty && ui.button({ key: "swarm-pause", variant: "ghost", size: "small", text: "Пауза", label: "Приостановить команду", disabled: a.pending, onPress: a.pause }),
+      b.phase === "paused" && ui.button({ key: "swarm-resume", size: "small", text: "Продолжить", label: "Продолжить с контрольной точки новым запросом", help: "Начать новый запрос с сохранёнными поручениями. AutoPilot получит бюджет нового запроса.", disabled: a.pending, onPress: a.resume }),
       live && ui.button({ key: "swarm-stop", variant: "outline", size: "small", text: width >= 260 ? "Стоп" : undefined, icon: width < 260 || width >= 300 ? "stop" : undefined,
         label: "Остановить команду", disabled: a.pending, onPress: a.stop, help: "Остановить координатора и исполнителей" }),
     ]),
+    !!b.storageError && ui.col({ w: width, role: "alert", px: pad, pb: 8 }, [muted("Не удалось сохранить контрольную точку на диск. Не закрывай OpenCode.")]),
     !!a.error && ui.col({ w: width, role: "alert", gap: 8, px: pad, pb: 10 }, [muted(a.error), ui.button({ text: "Повторить", size: "small", onPress: a.retry })]),
     divider(),
     ui.row({ w: width, grow: 1, minH: 0 }, [
@@ -245,7 +281,7 @@ export function panel(view: View, props: PanelProps, b: Board, a: Actions) {
         map && mapView(),
         !split && detail && inspector(),
         list && ui.col({ w: "full", px: pad, pt: 16, gap: 8 }, [heading(b.title || "Доска команды"),
-          !empty && capacity(), !!review && muted(`Тестировщик: ${review}`), assignments.length > 0 && journalLink(), divider()]),
+          !empty && progress(), !empty && capacity(), !!review && muted(`Тестировщик: ${review}`), checks(), assignments.length > 0 && journalLink(), divider()]),
         !map && feed(),
         map && !split && !!b.posts.length && ui.col({ w: "full" }, [divider(),
           b.posts.length > 1 && ui.col({ w: "full", px: pad, pt: 7, gap: 6 }, [history(view, b.posts, width - pad * 2, index, a), divider()]),

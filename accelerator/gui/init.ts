@@ -114,7 +114,7 @@ export default plugin.defineWindow(ctx => {
     if (props.server && props.server !== t.server && !(props.server === "sidecar" && t.server === "local")) return null
     const link = tip === "meter" ? meter : tip === "mission" ? mission : undefined
     if (link && link.State() !== "active") return null
-    const settings = !link && !["swarm", "swarmOff", "autopilot", "folder"].includes(tip)
+    const settings = !link && !["swarm", "teamCommand", "autopilot", "folder"].includes(tip)
     const narrow = Layout.Narrow()
     return view.Memo("advice", `${version}:${tip}:${t.server}:${t.directory}:${t.sessionID}:${narrow}:${view.dark}`, () =>
       advice(view, tip, narrow, settings ? "Настройки" : link ? "Открыть" : "", () => {

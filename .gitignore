@@ -11,3 +11,7 @@ dist/
 .vscode/
 Thumbs.db
 .DS_Store
+backend.json
+__pycache__/
+.venv/
+NVIDIA Corporation/

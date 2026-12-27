@@ -18,7 +18,7 @@ type Run = {
 export type State = {
   sessionID: string; scope?: "chat" | "worker"; mode: Mode; note: string; repairs: string[]; runners: string[]; count: number; partial: boolean
   commands: string[]; run?: Run; storageError: boolean; monitoring: boolean; indexing: boolean; suggestions?: boolean
-  quiet?: boolean; optimize?: boolean; symbolCount?: number; pairs?: string[][]; history?: Summary[]
+  quiet?: boolean; optimize?: boolean; symbolCount?: number; pairs?: string[][]; history?: Summary[]; teamCommands?: boolean
 }
 type Actions = {
   editor: Editor; memory: boolean; confirming: boolean; saving: boolean; error: boolean

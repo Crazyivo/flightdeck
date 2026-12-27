@@ -6,16 +6,23 @@ import plugin from '../server.js'
 
 const model = { providerID: 'local', id: 'test', variant: 'xhigh' }
 const worker = { name: 'writer', role: 'Разработчик', focus: 'Список', brief: 'Измени список', files: ['list.ts'] }
+const reader = { name: 'reader', role: 'Аналитик', focus: 'Схема', brief: 'Сверь схему' }
+const variants = ['low', 'medium', 'high', 'xhigh', 'max']
+const catalog = { list: async () => ({ data: [{ ...model, variants: variants.map(id => ({ id, settings: { reasoningEffort: id } })) }] }) }
+function store() {
+  const rows = new Map()
+  return { rows, get: async k => structuredClone(rows.get(k)), set: async (k, value) => rows.set(k, structuredClone(value)), remove: async k => rows.delete(k) }
+}
 
 // Use the same registration and call boundaries as the promise plugin SDK, with no provider.
-async function setup(t, policy = async () => { throw Error('Accelerator unavailable') }, state = async () => ({})) {
-  const hooks = {}, tools = {}, sessions = new Map(), events = new EventEmitter()
+async function setup(t, policy = async () => { throw Error('Accelerator unavailable') }, state = async () => ({}), options = {}) {
+  const hooks = {}, tools = {}, sessions = options.sessions ?? new Map(), events = new EventEmitter()
   const interrupted = [], prompts = [], synthetic = [], changed = []
   const hook = (name, fn) => { hooks[name] = fn }
   const location = { directory: process.cwd() }
   let rpc
   const dispose = await plugin.setup({
-    location,
+    location, storage: options.storage, model: options.model,
     agent: { list: async () => ({ data: [{ id: 'build' }, { id: 'nested', mode: 'subagent' }] }) },
     rpc: Object.assign(() => ({ policy, state }), { register: (definition, methods) => {
       assert.equal(definition.id, 'swarm')
@@ -41,8 +48,9 @@ async function setup(t, policy = async () => { throw Error('Accelerator unavaila
         if (s.archiveError) throw Error('archive unavailable')
         s.archived = archived
       },
-      async prompt({ sessionID, text }) {
-        const s = sessions.get(sessionID), msg = { id: `m${prompts.length}`, type: 'user', text }
+      async switchModel({ sessionID, model }) { sessions.get(sessionID).model = model },
+      async prompt({ sessionID, text, id }) {
+        const s = sessions.get(sessionID), msg = { id: id ?? `m${prompts.length}`, type: 'user', text }
         s.messages.push(msg)
         prompts.push({ sessionID, text })
         return msg
@@ -56,13 +64,17 @@ async function setup(t, policy = async () => { throw Error('Accelerator unavaila
         })
         s.messages.push({ id: `a${s.messages.length}`, type: 'assistant', finish: 'stop', tokens: s.tokens, content: [{ type: 'text', text: s.answer ?? 'ok' }] })
       },
-      context: async ({ sessionID }) => {
+      context: async ({ sessionID }, { signal } = {}) => {
         const s = sessions.get(sessionID)
+        if (s.stuckContext) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+        if (s.contextError) throw s.contextError
         return s.compacted ? s.compacted(s.messages.at(-1)) : s.messages
       },
       interrupt: async ({ sessionID }) => {
         interrupted.push(sessionID)
+        if (sessions.get(sessionID).stuckInterrupt) return new Promise(() => {})
         if (sessions.get(sessionID).interruptError) throw Error('interrupt unavailable')
+        if (!sessions.get(sessionID).slowStop) sessions.get(sessionID).blocked = false
         return { interrupted: true }
       },
       synthetic: async input => synthetic.push(input),
@@ -82,8 +94,203 @@ async function setup(t, policy = async () => { throw Error('Accelerator unavaila
     await context(sessionID)
     return sessionID
   }
-  return { hooks, sessions, events, interrupted, prompts, synthetic, changed, rpc, context, call, start }
+  return { hooks, sessions, events, interrupted, prompts, synthetic, changed, rpc, context, call, start, dispose }
 }
+
+test('individual effort, instructions and changes are scoped to a worker and its primary steps', async t => {
+  const h = await setup(t, undefined, undefined, { model: catalog }), id = await h.start()
+  const send = input => h.call(id, 'swarm', input)
+  const result = await send({ action: 'add', tasks: [{ ...worker, instructions: 'Trace the data flow', criteria: 'Keep labels', effort: 'low', effortReason: 'Small change' }, reader] })
+  assert.deepEqual(result.efforts, variants); await tick()
+  const [writer, analyst] = h.prompts.map(p => h.sessions.get(p.sessionID))
+  assert.equal(writer.model.variant, 'low'); assert.equal(analyst.model.variant, 'medium')
+  const ctx = await h.context(writer.id)
+  assert.match(ctx.system[0].text, /Trace the data flow.*Keep labels/)
+  assert(ctx.tools.write && !ctx.tools.shell && !ctx.tools.swarm && !ctx.tools.subagent)
+  const pending = await send({ action: 'effort', name: 'writer', effort: 'max', reason: 'Hard integration' })
+  assert.equal(pending.members[0].nextEffort, 'max')
+  const resolve = (sessionID, kind, selected = model) => {
+    const event = { sessionID, kind, model: selected }
+    h.hooks['experimental.model.resolve'](event)
+    return event.model.variant
+  }
+  for (const type of ['title', 'generate', 'compaction']) assert.equal(resolve(writer.id, type, writer.model), 'low')
+  assert.equal(resolve(writer.id, 'primary', { ...model, providerID: 'different' }), 'xhigh')
+  assert.equal(resolve(id, 'primary'), 'xhigh'); assert.equal(resolve(analyst.id, 'primary'), 'medium')
+  assert.equal(resolve(writer.id, 'primary'), 'max'); assert.equal(resolve(writer.id, 'primary'), 'max')
+  assert.equal((await send({ action: 'status' })).members[0].effortReason, 'Hard integration')
+  writer.release(); analyst.release(); await tick()
+  await send({ action: 'reassign', name: 'reader', task: { brief: 'Verify calls', effort: 'high' } }); await tick()
+  assert.equal(h.prompts.at(-1).sessionID, analyst.id); assert.equal(analyst.model.variant, 'high')
+  assert.equal(h.sessions.get(id).model.variant, 'xhigh'); assert.equal(model.variant, 'xhigh')
+})
+
+test('council and reviewer have isolated read-only inputs, cross-checks wait for their file owner', async t => {
+  const h = await setup(t, undefined, undefined, { model: catalog }), id = await h.start()
+  const send = input => h.call(id, 'swarm', input)
+  const tasks = [reader, { ...reader, name: 'second', focus: 'Стоимость', brief: 'Оцени стоимость' }]
+  await assert.rejects(send({ action: 'council', tasks: [reader] }), /два или три/)
+  await assert.rejects(send({ action: 'council', tasks: [worker, reader] }), /независимые/)
+  await send({ action: 'add', tasks: [worker, { ...reader, name: 'qa', focus: 'Контракт', checkFor: 'writer' }], requirements: ['Сохранить подписи'] }); await tick()
+  assert.equal(h.prompts.length, 1)
+  const writer = h.sessions.get(h.prompts[0].sessionID)
+  assert((await h.call(writer.id, 'post_message', { to: 'memory', text: 'shared only here' })).saved)
+  assert((await h.call(id, 'post_message', { to: '@memory', text: 'Shared only here.' })).merged)
+  writer.answer = 'implemented labels'; writer.release(); await tick()
+  assert.match(h.prompts[1].text, /implemented labels/)
+  const qa = h.sessions.get(h.prompts[1].sessionID), qaCtx = await h.context(qa.id)
+  assert.match(qaCtx.system[0].text, /shared only here/); assert.match(qaCtx.system[0].text, /Cross-check/)
+  assert(!qaCtx.tools.write); qa.release(); await tick()
+  await send({ action: 'council', tasks }); await tick()
+  const isolated = async p => {
+    const event = await h.context(p.sessionID), s = h.sessions.get(p.sessionID)
+    assert.deepEqual(Object.keys(event.tools).sort(), ['glob', 'grep', 'read'])
+    assert.equal(s.model.variant, 'max')
+    assert.doesNotMatch(event.system[0].text + p.text, /shared only here|implemented labels/)
+    await assert.rejects(h.call(s.id, 'post_message', { to: 'memory', text: 'attempt' }))
+    assert.throws(() => h.hooks['execute.before']({ sessionID: s.id, tool: 'write', input: { path: 'list.ts' } }))
+    s.release()
+  }
+  await assert.rejects(h.call(id, 'post_message', { to: 'reader', text: 'bias' }))
+  await Promise.all(h.prompts.slice(2).map(isolated)); await tick()
+  await send({ action: 'review', brief: 'Read list.ts' }); await tick()
+  assert.match(h.prompts[4].text, /Сохранить подписи/); await isolated(h.prompts[4])
+})
+
+test('disk pause keeps pending requests, file locks, dependencies, effort and turn counts until explicit confirmation', async t => {
+  const storage = store(), sessions = new Map(), options = { storage, sessions, model: catalog }
+  const h = await setup(t, undefined, undefined, options)
+  const { sessionID } = await h.rpc.start({ agent: 'build', model }), owner = sessions.get(sessionID)
+  owner.time = { busy: 10 }; h.hooks.prompt({ sessionID }); await h.context(sessionID)
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [reader, { ...worker, after: ['reader'], files: ['package.json'] },
+    { ...reader, name: 'qa', focus: 'Контракт', checkFor: 'writer' }], requirements: ['Keep API'] }); await tick()
+  const first = sessions.get(h.prompts[0].sessionID); first.answer = 'original schema'; first.release(); await tick()
+  const old = sessions.get(h.prompts[1].sessionID)
+  await h.call(sessionID, 'post_message', { to: 'writer', text: 'unanswered request' })
+  await h.call(sessionID, 'swarm', { action: 'effort', name: 'writer', effort: 'max', reason: 'API' })
+  await h.context(old.id)
+  const change = (host, op) => host.rpc.change({ sessionID, op })
+  const paused = await change(h, 'pause'); await tick()
+  assert.equal(paused.phase, 'paused'); assert.deepEqual(paused.people.map(p => p.state), ['done','waiting','waiting'])
+  assert(h.interrupted.includes(sessionID) && h.interrupted.includes(old.id))
+  await h.dispose(); assert.equal(storage.rows.size, 1)
+  const next = await setup(t, undefined, undefined, options)
+  assert.equal((await next.rpc.state({ sessionID })).phase, 'paused'); assert.deepEqual(next.prompts, [])
+  owner.time.idle = 11; old.time = { busy: 12 }
+  assert.match((await change(next, 'resume')).error, /остановка/)
+  old.time.idle = 13; owner.model = { ...model, id: 'other' }
+  assert.match((await change(next, 'resume')).error, /модель/); assert.deepEqual(next.prompts, [])
+  owner.model = model; await change(next, 'resume'); owner.time.busy = 15
+  const event = { sessionID, model, agent: 'build', messages: [{ role: 'user', id: owner.messages.at(-1).id }], tools: {}, system: [] }
+  await next.hooks.context(event); assert.match(event.system[0].text, /Resume.*Keep API/)
+  const edit = id => next.hooks['execute.before']({ sessionID: id, tool: 'write', input: { path: 'package.json' } })
+  assert.throws(() => edit(sessionID), /resume/); assert.equal(next.prompts.length, 1)
+  for (const action of ['check', 'pass']) assert.throws(() => next.hooks['execute.before']({ sessionID, tool: 'autopilot', input: { action } }), /resume/)
+  await next.call(sessionID, 'swarm', { action: 'resume' }); await tick()
+  const resumed = sessions.get(next.prompts[1].sessionID)
+  assert.notEqual(resumed.id, old.id); assert.equal(resumed.model.variant, 'max')
+  assert.match(next.prompts[1].text, /original schema.*unanswered request/)
+  assert.throws(() => edit(sessionID), /writer/); assert.throws(() => edit(resumed.id), /read/)
+  next.hooks['execute.after']({ sessionID: resumed.id, tool: 'read', input: { path: 'package.json' }, status: 'completed' })
+  edit(resumed.id); resumed.answer = 'new schema'; resumed.release(); await tick()
+  assert.match(next.prompts[2].text, /new schema/); sessions.get(next.prompts[2].sessionID).release(); await tick()
+  const done = await next.rpc.state({ sessionID }); assert.deepEqual(done.people.map(p => p.turns), [1,2,1]); assert.equal(done.followUpsLeft, 17)
+  assert.equal(done.requirements[0].status, 'pending'); assert.equal(done.progress.completed, 3)
+  next.events.emit('event', { type: 'session.execution.succeeded', data: { sessionID } }); await tick(); assert.equal(storage.rows.size, 0)
+})
+
+test('automatic checkpoint after plugin unload stays paused, a rejected permission is never replayed', async t => {
+  const options = { storage: store(), sessions: new Map() }, h = await setup(t, undefined, undefined, options)
+  const sessionID = await h.start()
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [reader, worker] }); await tick()
+  h.hooks.evaluate({ sessionID: h.prompts[1].sessionID, action: 'edit', resources: ['list.ts'], effect: 'deny', source: { type: 'tool' } })
+  await h.dispose()
+  const next = await setup(t, undefined, undefined, options), board = await next.rpc.state({ sessionID })
+  assert.equal(board.phase, 'paused'); assert.deepEqual(board.people.map(p => p.state), ['waiting','error'])
+  assert.deepEqual(next.prompts, []); await next.rpc.change({ sessionID, op: 'disable' }); await tick()
+  assert.equal((await next.rpc.state({ sessionID })).enabled, false); assert.equal(options.storage.rows.size, 0)
+})
+
+test('a stalled reader escalates once per loop, accepts a change of approach and never extends its retry budget', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 500 })
+  const h = await setup(t, undefined, undefined, { model: catalog }), id = await h.start()
+  const send = input => h.call(id, 'swarm', input)
+  await send({ action: 'add', tasks: [{ ...reader, effort: 'low' }] }); await tick()
+  const loop = async () => {
+    const sessionID = h.prompts.at(-1).sessionID
+    for (let i = 0; i < 6; i++) h.hooks['execute.after']({ sessionID, tool: 'grep', input: { pattern: 'same' }, result: { content: 'same' }, status: 'completed' })
+    await tick()
+  }
+  await loop(); t.mock.timers.tick(5000); await tick()
+  assert.equal(h.sessions.get(h.prompts[1].sessionID).model.variant, 'medium')
+  await loop(); assert((await send({ action: 'status' })).members[0].replaceable)
+  await send({ action: 'redirect', name: 'reader', task: { role: 'Architect', instructions: 'Trace imports', effort: 'xhigh' }, reason: 'Unblock lookup' })
+  t.mock.timers.tick(20_000); await tick()
+  const changed = h.sessions.get(h.prompts[2].sessionID)
+  assert.equal(changed.model.variant, 'xhigh'); assert.match((await h.context(changed.id)).system[0].text, /Architect.*Trace imports/)
+  await loop(); t.mock.timers.tick(30_000); await tick()
+  assert.equal(h.prompts.length, 3); assert.equal((await send({ action: 'status' })).members[0].state, 'error')
+})
+
+test('two Maximum teams share nine provider slots, release fairly and slow new launches after 429', async t => {
+  const policy = async () => ({ mode: 'maximum', parallel: 8 })
+  const h = await setup(t, policy), second = await setup(t, policy)
+  const a = await h.start(), b = await second.start()
+  const tasks = Array.from('abcdefgh', name => ({ ...reader, name, brief: name, focus: name }))
+  await h.call(a, 'swarm', { action: 'add', tasks }); await tick()
+  await second.call(b, 'swarm', { action: 'add', tasks }); await tick()
+  assert.equal(h.prompts.length, 8); assert.equal(second.prompts.length, 1)
+  const state = () => second.rpc.state({ sessionID: b })
+  assert.match((await state()).people[1].waiting, /провайдера/)
+  const release = async i => { h.sessions.get(h.prompts[i].sessionID).release(); await tick() }
+  await release(0); assert.equal(second.prompts.length, 2)
+  h.events.emit('event', { type: 'session.step.failed', created: Date.now(), data: { sessionID: h.prompts[1].sessionID, error: { status: 429 } } }); await tick()
+  await release(1); assert.equal(second.prompts.length, 2)
+  await release(2); assert.equal(second.prompts.length, 3)
+  await release(3); assert.equal(second.prompts.length, 5)
+  assert.equal((await state()).slots.running, 5)
+  await second.rpc.change({ sessionID: b, op: 'stop' }); await release(4)
+  assert.equal(second.prompts.length, 5)
+})
+
+test('AutoPilot reserves the last 15% for review and corrections and requires evidence after every edit', async t => {
+  const run = { started: 10, active: true, phase: 'work', steps: 2, stepLimit: 20, used: 84, limit: 100 }
+  const h = await setup(t, undefined, async () => ({ run }))
+  const { sessionID } = await h.rpc.start({ agent: 'build', model })
+  Object.assign(h.sessions.get(sessionID), { agent: 'autopilot', time: { busy: 10 } })
+  h.hooks.prompt({ sessionID }); await h.context(sessionID, 'autopilot')
+  const send = input => h.call(sessionID, 'swarm', input)
+  const assess = () => send({ action: 'assess', results: [{ status: 'passed', evidence: 'unit tests' }] })
+  const pass = () => h.hooks['execute.before']({ sessionID, tool: 'autopilot', input: { action: 'pass' } })
+  await send({ action: 'add', tasks: [worker], requirements: ['Labels'] }); await tick()
+  await assert.rejects(assess()); h.sessions.get(h.prompts[0].sessionID).release(); await tick()
+  await assert.rejects(send({ action: 'requirements', requirements: ['New'] }))
+  assert.throws(pass, /assess/); await assess(); pass()
+  h.hooks['execute.after']({ sessionID, tool: 'write', input: { path: 'list.ts' }, status: 'completed' })
+  assert.throws(pass, /assess/)
+  run.used = 85; await assert.rejects(send({ action: 'add', tasks: [reader] }), /бюджета/)
+  run.phase = 'fix'; await assert.rejects(send({ action: 'add', tasks: [reader] }), /бюджета/)
+  await send({ action: 'reassign', name: 'writer', task: { brief: 'Fix labels' } }); await tick()
+  h.sessions.get(h.prompts[1].sessionID).release(); await tick()
+  run.phase = 'check'; run.used = 97; const review = () => send({ action: 'review', brief: 'Inspect list' })
+  await assert.rejects(review(), /бюджета/); run.used = 96; await review(); await tick()
+  assert.equal(h.prompts.length, 3)
+})
+
+test('project strategies carry only verified numeric measurements to another chat on the same model', async t => {
+  const storage = store(), run = { started: 17, active: false, outcome: 'succeeded', complete: true, checks: [{ status: 'passed' }], elapsed: 101, tokens: 501 }
+  const h = await setup(t, undefined, async () => ({ run }), { storage, model: catalog })
+  const { sessionID } = await h.rpc.start({ agent: 'build', model })
+  h.sessions.get(sessionID).time = { busy: 17 }; h.hooks.prompt({ sessionID }); await h.context(sessionID)
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [{ ...worker, effort: 'max' }] }); await tick()
+  await h.call(sessionID, 'post_message', { to: 'memory', text: 'do not share this' })
+  h.sessions.get(h.prompts[0].sessionID).release(); await tick()
+  h.events.emit('event', { type: 'session.execution.succeeded', data: { sessionID } }); await tick()
+  assert.deepEqual([...storage.rows.values()], [[{ shape: 0, size: 1, durationMs: 101, tokens: 501, writers: 1, deep: 1 }]])
+  const next = await setup(t, undefined, undefined, { storage }), chat = await next.start()
+  const text = (await next.context(chat)).system[0].text
+  assert.match(text, /Verified similar tasks in this project: 1/); assert.doesNotMatch(text, /do not share this|list\.ts/)
+})
 
 test('only the enabled chat gets coordinator tools; new turns reset the team', async t => {
   const h = await setup(t)
@@ -106,6 +313,32 @@ test('only the enabled chat gets coordinator tools; new turns reset the team', a
   assert.ok((await h.context(other)).tools.swarm)
   assert.deepEqual(h.interrupted, [sessionID])
   assert.deepEqual(h.prompts, [])
+})
+
+test('a full team survives steering and does not block a queued Maximum command in the next turn', async t => {
+  const h = await setup(t, async () => ({ mode: 'fast', parallel: 3, adaptive: true }))
+  const sessionID = await h.start(), chat = h.sessions.get(sessionID)
+  chat.time = { busy: 10 }
+  const state = () => h.rpc.state({ sessionID })
+  const deliver = async id => {
+    const e = { sessionID, agent: 'build', model, messages: [{ role: 'user', id }], tools: { swarm: {} }, system: [] }
+    await h.hooks.context(e)
+    return e.system.map(p => p.text).join(' ')
+  }
+  const tasks = Array.from('abcdefghi', name => ({ name, role: 'QA', focus: name, brief: 'Check ' + name }))
+  await h.call(sessionID, 'swarm', { action: 'add', tasks }); await tick()
+  for (const messageID of ['queued', 'steer']) assert((await h.rpc.request({ sessionID, messageID })).accepted)
+  assert.equal((await state()).parallel, 3)
+  assert.match(await deliver('steer'), /independent review is unavailable/)
+  const full = await state()
+  assert.equal(full.slots.available, 0); assert.equal(full.slots.used, 9); assert.equal(full.parallel, 8)
+  assert.deepEqual(h.interrupted, [])
+  h.events.emit('event', { type: 'session.execution.interrupted', created: 20, data: { sessionID } })
+  await tick()
+  chat.time = { busy: 30, idle: 20 }
+  assert.doesNotMatch(await deliver('queued'), /independent review is unavailable/)
+  const next = await state()
+  assert.equal(next.slots.used, 0); assert(next.slots.reserved); assert.equal(next.parallel, 8)
 })
 
 test('adaptive capacity slows queued work without stopping active workers or losing the reserved review', async t => {
@@ -246,9 +479,59 @@ test('worker events and tools refresh only their own idle deadline, even with a 
   h.hooks['execute.after']({ sessionID: a, tool: 'read', status: 'completed' })
   t.mock.timers.tick(90_000)
   h.sessions.get(a).release(); h.sessions.get(c).release(); await tick()
+  assert.equal(h.prompts.length, 4)
+  const restarted = h.prompts[3]
+  assert.notEqual(restarted.sessionID, b); assert.match(restarted.text, /@second.*\nRecovery attempt 1/)
+  h.sessions.get(restarted.sessionID).release()
   const result = await h.call(owner, 'swarm_wait', {})
-  assert.deepEqual(result.members.map(p => p.state), ['done', 'error', 'done'])
+  assert.deepEqual(result.members.map(p => p.state), ['done', 'done', 'done'])
+  assert.equal(result.members[1].turns, 2)
   t.mock.timers.tick(1_000_000); assert.deepEqual(h.interrupted, [b])
+})
+
+test('ongoing file progress and an edit at the boundary keep a long assignment alive', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 })
+  const h = await setup(t), owner = await h.start()
+  await h.call(owner, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+  const { sessionID } = h.prompts[0], input = { path: 'list.ts' }
+  const read = () => h.hooks['execute.after']({ sessionID, input, tool: 'read', status: 'completed' })
+  read()
+  for (let i = 0; i < 11; i++) { t.mock.timers.tick(240_000); read() }
+  h.hooks['execute.before']({ sessionID, input, tool: 'edit' })
+  t.mock.timers.tick(90_000)
+  h.hooks['execute.after']({ sessionID, input, tool: 'edit', status: 'completed' })
+  for (let i = 0; i < 8; i++) { t.mock.timers.tick(240_000); read() }
+  assert.deepEqual(h.interrupted, [])
+  h.sessions.get(sessionID).release(); await tick()
+  assert.equal((await h.rpc.state({ sessionID: owner })).people[0].state, 'done')
+})
+
+test('simultaneous timeouts wait independently for idle, keep file locks and release a shared dependent once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 })
+  const h = await setup(t), sessionID = await h.start()
+  const names = ['left', 'right'], tasks = names.map(name => ({ ...worker, name, focus: name, files: [name + '.ts'] }))
+  tasks.push({ name: 'qa', role: 'QA', focus: 'both', brief: 'Verify both', after: names })
+  await h.call(sessionID, 'swarm', { action: 'add', tasks }); await tick()
+  const [left, right] = h.prompts.map(p => h.sessions.get(p.sessionID))
+  left.slowStop = true
+  t.mock.timers.tick(300_000); await tick()
+  assert.deepEqual(h.interrupted, [left.id, right.id])
+  const state = () => h.rpc.state({ sessionID })
+  assert.deepEqual((await state()).people.map(p => p.recovery?.stopping), [true, false, undefined])
+  t.mock.timers.tick(5000); await tick(); assert.equal(h.prompts.length, 3)
+  const next = h.sessions.get(h.prompts[2].sessionID)
+  assert.match(h.prompts[2].text, /@right/); assert.notEqual(next.id, right.id)
+  assert.throws(() => h.hooks['execute.before']({ sessionID, tool: 'edit', input: { path: 'left.ts' } }), /@left/)
+  next.answer = 'right finished'; next.release(); await tick()
+  left.release(); await tick(); t.mock.timers.tick(5000); await tick()
+  assert.equal(h.prompts.length, 4); assert.match(h.prompts[3].text, /@left/)
+  const last = h.sessions.get(h.prompts[3].sessionID)
+  assert.notEqual(last.id, left.id); last.answer = 'left finished'; last.release(); await tick()
+  assert.equal(h.prompts.length, 5); assert.match(h.prompts[4].text, /left finished.*right finished/)
+  h.sessions.get(h.prompts[4].sessionID).release(); await tick()
+  const final = await state()
+  assert.equal(final.followUpsLeft, 16); assert.equal(final.turns, 5)
+  assert(final.people.every(p => p.state === 'done' && !p.recovery))
 })
 
 test('a single slow streamed response survives five minutes and releases the stream listener', async t => {
@@ -437,18 +720,264 @@ test('a failed interruption keeps the file locked and review pending until the w
 })
 
 test('an initial wait error on a reassigned writer retains ownership until termination is confirmed', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 })
   const h = await setup(t), sessionID = await h.start()
   await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
   const s = h.sessions.get(h.prompts[0].sessionID)
   s.release(); await tick()
   s.waitError = s.interruptError = true
   await h.call(sessionID, 'swarm', { action: 'reassign', name: worker.name, task: { brief: 'Update list again' } }); await tick()
-  assert.deepEqual(h.interrupted, [s.id]); assert.equal((await h.rpc.state({ sessionID })).people[0].state, 'error')
-  await h.call(sessionID, 'swarm', { action: 'review', brief: 'Inspect list.ts' }); await tick()
-  assert.equal((await h.rpc.state({ sessionID })).review, 'waiting')
+  assert.deepEqual(h.interrupted, [s.id]); assert.equal((await h.rpc.state({ sessionID })).people[0].state, 'waiting')
+  await assert.rejects(h.call(sessionID, 'swarm', { action: 'review', brief: 'Inspect list.ts' }), /swarm_wait/)
+  t.mock.timers.tick(10_000); await tick(); assert.equal(h.prompts.length, 2)
   assert.throws(() => h.hooks['execute.before']({ sessionID, tool: 'write', input: { path: 'list.ts' } }), /@writer/)
   h.events.emit('event', { type: 'session.execution.failed', created: Date.now(), data: { sessionID: s.id } }); await tick()
+  t.mock.timers.tick(5000); await tick(); assert.equal(h.prompts.length, 3)
+  assert.notEqual(h.prompts[2].sessionID, s.id); assert.match(h.prompts[2].text, /Recovery attempt 1.*\nNew assignment/)
+  assert.match(h.prompts[2].text, /Update list again/)
+  h.sessions.get(h.prompts[2].sessionID).release(); await tick()
+  await h.call(sessionID, 'swarm', { action: 'review', brief: 'Inspect list.ts' }); await tick()
   assert.equal((await h.rpc.state({ sessionID })).review, 'working')
+})
+
+test('retry reopens a fresh worker, preserves inputs, counts both sessions and requires a fresh read before editing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t), sessionID = await h.start(), path = 'package.json'
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [{ ...worker, files: [path] }] }); await tick()
+  const old = h.sessions.get(h.prompts[0].sessionID)
+  await h.call(sessionID, 'post_message', { to: 'writer', text: 'Preserve timing' })
+  await h.call(sessionID, 'post_message', { to: 'writer', text: 'Shared API changed', wake: false })
+  assert.match((await h.context(old.id)).system[0].text, /Shared API changed/)
+  h.events.emit('event', { type: 'session.usage.updated', data: { sessionID: old.id, tokens: { input: 90 } } })
+  await tick(); t.mock.timers.tick(300_000); await tick()
+  assert.equal(old.archived, true); assert.deepEqual(h.interrupted, [old.id])
+  const status = () => h.rpc.state({ sessionID })
+  assert.equal((await status()).people[0].state, 'waiting')
+  assert.throws(() => h.hooks['execute.before']({ sessionID, tool: 'edit', input: { path } }), /@writer/)
+  t.mock.timers.tick(5000); await tick()
+  const { sessionID: id, text } = h.prompts[1], s = h.sessions.get(id)
+  assert.notEqual(id, old.id); assert.equal(s.metadata.swarmOwner, sessionID)
+  assert.match(text, /Recovery attempt 1/); assert.match(text, /Preserve timing/); assert.doesNotMatch(text, /Follow-up/)
+  assert.match((await h.context(id)).system[0].text, /Shared API changed/)
+  const edit = () => h.hooks['execute.before']({ sessionID: id, tool: 'patch', input: { patchText: `*** Update File: ${path}` } })
+  assert.throws(edit, /read/)
+  const read = status => h.hooks['execute.after']({ sessionID: id, tool: 'read', input: { path }, status })
+  read('error'); assert.throws(edit, /read/); read('completed'); edit()
+  assert.throws(() => h.hooks['execute.before']({ sessionID: id, tool: 'edit', input: { path: 'other.ts' } }), /принадлежит/)
+  s.tokens = { input: 14 }; s.release(); await tick()
+  const state = await status()
+  assert.equal(state.people[0].state, 'done'); assert.equal(state.tokens, 104); assert.equal(state.turns, 2)
+  assert.deepEqual(state.posts.map(p => p.kind), ['brief', 'message', 'notice', 'notice', 'result'])
+})
+
+test('a stalled transcript read can be cancelled; recovery keeps the last completed answer and pending follow-up', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t), sessionID = await h.start()
+  await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+  const first = h.sessions.get(h.prompts[0].sessionID)
+  first.answer = 'Saved draft'; first.release(); await tick()
+  await h.call(sessionID, 'post_message', { to: 'writer', text: 'Finish draft' }); await tick()
+  first.stuckContext = true; first.release(); await tick()
+  t.mock.timers.tick(300_000); await tick(); t.mock.timers.tick(5000); await tick()
+  assert.equal(h.prompts.length, 3)
+  const retry = h.prompts.at(-1)
+  assert.notEqual(retry.sessionID, first.id)
+  assert.match(retry.text, /Recovery attempt 1.*\nFollow-up:/)
+  assert.match(retry.text, /Saved draft/); assert.match(retry.text, /Finish draft/)
+  h.sessions.get(retry.sessionID).release(); await tick()
+  assert.equal((await h.rpc.state({ sessionID })).people[0].state, 'done')
+})
+
+test('a temporary context error respects the final provider delay and cannot override a permanent error', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t)
+  for (const status of [401, 429]) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    const id = h.prompts.at(-1).sessionID, count = h.prompts.length
+    h.sessions.get(id).contextError = Error('Connection reset')
+    h.events.emit('event', { type: 'session.execution.failed', created: Date.now(), data: { sessionID: id, error: { status, retryAfterMs: 20_000 } } })
+    await tick(); t.mock.timers.tick(19_999); await tick(); assert.equal(h.prompts.length, count)
+    t.mock.timers.tick(1); await tick(); assert.equal(h.prompts.length, count + Number(status === 429))
+    if (status === 429) { h.sessions.get(h.prompts.at(-1).sessionID).release(); await tick() }
+    assert.equal((await h.rpc.state({ sessionID })).people[0].state, status === 429 ? 'done' : 'error')
+  }
+})
+
+test('OpenCode empty-output continuations can finish normally or recover without accepting foreign input', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t)
+  const continuation = { type: 'synthetic', text: 'Your previous response had no visible output. Continue and produce a visible response.' }
+  const empty = { type: 'assistant', finish: 'stop', content: [{ type: 'text', text: '  ' }] }
+  const failure = { type: 'idle', outcome: 'failed', error: { type: 'empty-response', message: 'Response remained empty after two continuations' } }
+  for (const scenario of ['continued', 'exhausted', 'other', 'superseded']) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    const s = h.sessions.get(h.prompts.at(-1).sessionID), count = h.prompts.length
+    s.compacted = last => {
+      const first = [s.messages[0], { ...empty, id: 'one' }, continuation]
+      if (scenario === 'continued') return [...first, last, { type: 'idle', outcome: 'succeeded' }]
+      const middle = scenario === 'other' ? { type: 'synthetic', text: 'Unrelated' } : scenario === 'superseded' ? { type: 'user' } : continuation
+      return [...first, { ...empty, id: 'two' }, middle, { ...empty, id: 'three' }, failure]
+    }
+    s.release(); await tick(); t.mock.timers.tick(5000); await tick()
+    if (scenario === 'exhausted') {
+      assert.equal(h.prompts.length, count + 1)
+      assert.match(h.prompts.at(-1).text, /Recovery attempt 1/)
+      h.sessions.get(h.prompts.at(-1).sessionID).release(); await tick()
+    } else assert.equal(h.prompts.length, count)
+    assert.equal((await h.rpc.state({ sessionID })).people[0].state, ['continued', 'exhausted'].includes(scenario) ? 'done' : 'error')
+  }
+})
+
+test('direct interruption of a worker with a pending wait and parent cancellation during backoff prevent retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t)
+  for (const target of ['worker', 'parent']) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    const id = h.prompts.at(-1).sessionID, count = h.prompts.length
+    if (target === 'parent') { t.mock.timers.tick(300_000); await tick() }
+    h.events.emit('event', { type: 'session.execution.interrupted', created: Date.now(), data: { sessionID: target === 'parent' ? sessionID : id } })
+    await tick(); t.mock.timers.tick(600_000); await tick()
+    assert.equal((await h.rpc.state({ sessionID })).people[0].state, 'stopped')
+    assert.equal(h.prompts.length, count)
+  }
+})
+
+test('permission rejection, a pending prompt or a denied tool prevents automatic resubmission', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t)
+  for (const reply of ['reject', 'pending', 'deny', 'error', 'transcript', 'once']) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    const s = h.sessions.get(h.prompts.at(-1).sessionID), count = h.prompts.length
+    const event = (type, data) => h.events.emit('event', { type: 'permission.' + type, created: Date.now(), data: { sessionID: s.id, ...data } })
+    if (reply === 'deny') h.hooks.evaluate({ sessionID: s.id, action: 'edit', resources: ['list.ts'], source: { type: 'tool' }, effect: 'deny' })
+    else if (reply === 'error') h.hooks['execute.after']({ sessionID: s.id, tool: 'read', status: 'error', error: Error('Permission denied') })
+    else if (reply === 'transcript') s.messages.push({ type: 'assistant', id: 'refusal', content: [
+      { type: 'tool', state: { status: 'error', error: { type: 'PermissionRejected' } } },
+    ] })
+    else {
+      event('asked', { id: 'permission' })
+      if (reply !== 'pending') event('replied', { requestID: 'permission', reply })
+    }
+    await tick()
+    if (reply === 'pending') t.mock.timers.tick(300_000)
+    else { s.answer = ''; s.release() }
+    await tick(); t.mock.timers.tick(5000); await tick()
+    assert.equal(h.prompts.length, count + Number(reply === 'once'))
+    if (reply === 'once') { h.sessions.get(h.prompts.at(-1).sessionID).release(); await tick() }
+    const state = await h.rpc.state({ sessionID })
+    assert.equal(state.people[0].state, reply === 'once' ? 'done' : 'error')
+    if (reply !== 'once') assert.match(state.posts.at(-1).text, /Доступ/)
+  }
+})
+
+test('execution events unblock a stuck wait, retry inactivity and respect the provider decision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t)
+  for (const [reason, error, delay] of [
+    ['inactivity', undefined, 5000], ['user'], ['shutdown'], ['superseded'],
+    [undefined, { status: 503, retryAfterMs: 12_000 }, 12_000], [undefined, { status: 403 }],
+  ]) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    const count = h.prompts.length, id = h.prompts.at(-1).sessionID
+    const type = 'session.execution.' + (reason ? 'interrupted' : 'failed')
+    h.events.emit('event', { type, created: Date.now(), data: { sessionID: id, reason, error } }); await tick()
+    const state = await h.rpc.state({ sessionID })
+    assert.equal(state.retryLimit, 2)
+    assert.equal(state.people[0].state, delay ? 'waiting' : reason ? 'stopped' : 'error')
+    t.mock.timers.tick((delay ?? 360_000) - 1); await tick(); assert.equal(h.prompts.length, count)
+    if (delay) {
+      t.mock.timers.tick(1); await tick()
+      assert.equal(h.prompts.length, count + 1); assert.notEqual(h.prompts.at(-1).sessionID, id)
+      h.sessions.get(h.prompts.at(-1).sessionID).release(); await tick()
+      assert.equal((await h.rpc.state({ sessionID })).people[0].state, 'done')
+    }
+    assert.deepEqual(h.interrupted, [])
+  }
+})
+
+test('a final failure during cancellation can veto or delay a retry even when interrupt never answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const h = await setup(t)
+  for (const status of [401, 429]) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    const count = h.prompts.length, id = h.prompts.at(-1).sessionID
+    h.sessions.get(id).stuckInterrupt = true
+    t.mock.timers.tick(300_000); await tick()
+    assert.equal((await h.rpc.state({ sessionID })).people[0].recovery.stopping, true)
+    const step = { sessionID: id, assistantMessageID: 'failed-step', tokens: { output: 8, input: 12 } }
+    for (const type of ['session.step.failed', 'session.step.failed', 'session.usage.updated']) {
+      h.events.emit('event', { type, created: Date.now(), data: step })
+    }
+    h.events.emit('event', { type: 'session.execution.failed', created: Date.now(), data: { sessionID: id, error: { status, retryAfterMs: 12_000 } } })
+    await tick(); t.mock.timers.tick(11_999); await tick()
+    assert.equal(h.prompts.length, count)
+    t.mock.timers.tick(1); await tick()
+    assert.equal(h.prompts.length, count + Number(status === 429))
+    if (status === 429) { h.sessions.get(h.prompts.at(-1).sessionID).release(); await tick() }
+    assert.equal((await h.rpc.state({ sessionID })).people[0].state, status === 429 ? 'done' : 'error')
+    assert.equal((await h.rpc.state({ sessionID })).tokens, 20)
+  }
+})
+
+test('temporary provider failure respects retry-after and quiet mode; permanent failures and interruptions stay terminal', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  let parallel = 2
+  const h = await setup(t, async () => ({ mode: 'maximum', parallel, adaptive: true }))
+  const owner = await h.start()
+  await h.call(owner, 'swarm', { action: 'add', tasks: [worker, { name: 'other', role: 'QA', focus: 'tests', brief: 'Read' }] }); await tick()
+  const fail = (sessionID, error, outcome = 'failed') => {
+    const s = h.sessions.get(sessionID)
+    s.compacted = last => [s.messages[0], { ...last, finish: 'error', error }, { type: 'idle', outcome, error }]
+    s.release()
+  }
+  fail(h.prompts[0].sessionID, { type: 'APIError', status: 503, retryAfterMs: 9000 }); await tick()
+  t.mock.timers.tick(8999); await tick(); assert.equal(h.prompts.length, 2)
+  parallel = 1; t.mock.timers.tick(1); await tick(); assert.equal(h.prompts.length, 2)
+  h.sessions.get(h.prompts[1].sessionID).release(); await tick(); assert.equal(h.prompts.length, 3)
+  h.sessions.get(h.prompts[2].sessionID).release(); await tick()
+  assert.equal((await h.rpc.state({ sessionID: owner })).people[0].state, 'done')
+  for (const [error, outcome] of [[{ status: 403 }], [{ type: 'PermissionDenied' }], [{ message: 'insufficient quota', status: 429 }],
+    [{ status: 500, retryAfterMs: 999999 }], [{ status: 500 }, 'interrupted']]) {
+    const sessionID = await h.start()
+    await h.call(sessionID, 'swarm', { action: 'add', tasks: [worker] }); await tick()
+    fail(h.prompts.at(-1).sessionID, error, outcome); await tick(); t.mock.timers.tick(30_000); await tick()
+    const state = await h.rpc.state({ sessionID })
+    assert.equal(state.people[0].state, 'error'); assert.equal(state.turns, 1)
+  }
+})
+
+test('a retry cannot outlive its parent turn, spend an exhausted AutoPilot budget or reuse a review read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const run = { started: 42, phase: 'work', used: 50, limit: 50, steps: 1, stepLimit: 20, active: true }
+  const h = await setup(t, undefined, async () => ({ run }))
+  for (const scenario of ['owner changed', 'budget', 'review']) {
+    const { sessionID } = await h.rpc.start({ agent: 'build', model }), owner = h.sessions.get(sessionID)
+    owner.time = { busy: 42 }
+    if (scenario === 'budget') { owner.agent = 'autopilot'; run.used = 0 }
+    h.hooks.prompt({ sessionID }); await h.context(sessionID, owner.agent)
+    await h.call(sessionID, 'swarm', { action: 'review', brief: 'Check list.ts' }); await tick()
+    const first = h.sessions.get(h.prompts.at(-1).sessionID)
+    h.hooks['execute.after']({ sessionID: first.id, tool: 'read', status: 'completed', input: { path: 'list.ts' } })
+    first.answer = ' '; first.release(); await tick()
+    if (scenario === 'owner changed') owner.time.busy++
+    if (scenario === 'budget') run.used = run.limit
+    const count = h.prompts.length
+    t.mock.timers.tick(5000); await tick()
+    if (scenario === 'review') {
+      const next = h.sessions.get(h.prompts.at(-1).sessionID)
+      assert.notEqual(next.id, first.id); assert.deepEqual(Object.keys((await h.context(next.id)).tools).sort(), ['glob','grep','read'])
+      next.answer = 'REVIEW_OK\nPassed'; next.release(); await tick()
+      assert.equal((await h.rpc.state({ sessionID })).review, 'changes')
+    } else {
+      assert.equal(h.prompts.length, count); assert.equal((await h.rpc.state({ sessionID })).review, 'error')
+    }
+  }
 })
 
 test('a completed review survives in-turn compaction; an older, interrupted or unrelated reply cannot pass', async t => {

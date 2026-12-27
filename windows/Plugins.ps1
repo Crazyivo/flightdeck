@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][ValidateSet('Install','Uninstall')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'plugins'
-$names = 'accelerator','autopilot','swarm','mission-control','token-meter','cortex','injector'
+$names = 'accelerator','autopilot','swarm','mission-control','token-meter','cortex','injector','vector','mirofish'
 # Preserve the original marker so FlightDeck recognises v0.1.0 installs.
 $marker = '.opencode-plugin-pack'
 $config = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
@@ -43,10 +43,17 @@ foreach ($name in $names) {
     $src = Join-Path $source $name
     $dest = Join-Path $root $name
     $expected = File-Map $src
-    $manifest = if ($name -in 'accelerator','autopilot','swarm','cortex','injector') { 'gui\plugin.toml' } else { 'plugin.toml' }
+    $manifest = if ($name -in 'mission-control','token-meter') { 'plugin.toml' } else { 'gui\plugin.toml' }
     if (!$expected[$manifest] -or $expected.ContainsKey($marker)) { throw "Invalid package: $src" }
     if (!(Test-Path -LiteralPath $dest)) {
         if ($Action -eq 'Install') { $pending += $name }
+        continue
+    }
+    # These plugins were also distributed independently. Never claim or
+    # remove their standalone copies, including a local MiroFish backend path.
+    Check-Path $dest
+    if ($name -in 'vector','mirofish' -and !(Test-Path -LiteralPath (Join-Path $dest $marker))) {
+        Write-Host "Skipped $name (unmanaged copy left intact): $dest"
         continue
     }
     $installed = File-Map $dest

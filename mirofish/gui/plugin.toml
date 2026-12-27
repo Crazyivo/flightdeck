@@ -1,0 +1,7 @@
+id = "mirofish"
+name = "MiroFish"
+version = "1.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Проверка идей и ответов по запросу. 25 персонажей за обращение к модели чата."
+capabilities = ["server-rpc"]

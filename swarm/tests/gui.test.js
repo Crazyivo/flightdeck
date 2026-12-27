@@ -84,6 +84,16 @@ async function desktop(t, board = fixture()) {
   return h
 }
 
+test('the panel binds pause and resume to this chat and exposes criteria, memory and effort on narrow screens', async t => {
+  const h = await desktop(t, fixture(100000)); h.width = 290
+  h.press('tab-board'); assert.match(h.texts(), /Сохранить позицию прокрутки/); assert.match(h.texts(), /Память команды/)
+  h.press('tab-map'); h.press('member-cache'); assert.match(h.texts(), /Effort · XHIGH/)
+  h.board.phase = 'paused'; h.press('swarm-pause'); await tick()
+  assert(!h.find('swarm-note')); assert(!h.find('swarm-stop')); assert(!h.find('swarm-pause'))
+  const resume = h.find('swarm-resume'); resume.onPress(); await tick(); await h.route('two'); resume.onPress()
+  assert.deepEqual(h.calls.map(c => [c.sessionID, c.op]), [['one','pause'],['one','resume']])
+})
+
 test('history previews real posts while status stays live, and resumes following the newest message', async t => {
   const h = await desktop(t)
   h.press('prev-post')
@@ -233,6 +243,21 @@ test('reassignment keeps earlier briefs and distinguishes a new assignment from 
   h.press('back'); h.press('tab-map:links')
   const people = structuredClone(board.people); people[0].turns++
   await h.update({ people }); assert.match(h.find('member-profile').label, /Повторный запуск · Читает файл/)
+})
+
+test('a recovering member shows the stop barrier, pending retry, reason and resumed work', async t => {
+  const board = fixture(100_000), p = board.people[5]
+  p.turns = 1
+  p.recovery = { attempt: 1, limit: 2, reason: 'Тайм-аут.', stopping: true }
+  const h = await desktop(t, board)
+  assert.match(h.find('member-speed').label, /Автоповтор 1\/2 · Ждёт остановки/)
+  h.press('member-speed')
+  assert.match(h.texts(), /Причина автоповтора: Тайм-аут/)
+  const people = structuredClone(board.people)
+  people[5].recovery.stopping = false
+  await h.update({ people }); assert.match(h.texts(), /Автоповтор 1\/2 · В очереди/)
+  Object.assign(people[5], { state: 'working', turns: 2, activity: 'Читает файл' })
+  await h.update({ people }); assert.match(h.texts(), /Автоповтор 1\/2 · Читает файл/)
 })
 
 test('nine-agent dependency graph fits narrow and wide panels even when the first worker depends on the last', async t => {

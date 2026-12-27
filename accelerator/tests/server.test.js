@@ -22,7 +22,10 @@ async function setup(t, options = {}) {
   const location = { directory: dir }, root = { agent: 'build', location, time: { busy: 100 } }
   const sessions = { root }, hook = (name, fn) => { hooks[name] = fn }
   let api, id = 0
-  const rpc = () => ({ async state(input) { if (!options.room) throw Error('Swarm unavailable'); return options.board?.(input) ?? options.room } })
+  const rpc = () => ({
+    async state(input) { if (!options.room) throw Error('Swarm unavailable'); return options.board?.(input) ?? options.room },
+    async request(input) { if (!options.request) throw Error('Swarm unavailable'); return options.request(input) },
+  })
   rpc.register = (def, methods) => {
     assert.equal(def.id, 'accelerator'); api = methods
     return { events: { emit: async (_, data) => changed.push(data) } }
@@ -68,6 +71,75 @@ async function setup(t, options = {}) {
     },
   }
 }
+
+test('only a local main chat can submit commands and only their IDs cross the plugin boundary', async t => {
+  const requests = [], h = await setup(t, { request: input => { requests.push(input); return { ...input, accepted: true } } })
+  const send = (sessionID, text) => h.hooks.prompt({ sessionID, messageID: 'request', prompt: { text } })
+  for (const extra of [{ agent: 'plan' }, { parentID: 'root' }, { metadata: { swarmOwner: 'root' } },
+    { time: { archived: 1 } }, { location: { directory: tmpdir() } }]) {
+    h.sessions.other = { ...h.sessions.root, ...extra }
+    await send('other', 'Включи Swarm')
+  }
+  for (const text of ['Не включай Swarm', 'Как включить Swarm?', '«Выложись на максимум»']) await send('root', text)
+  assert.deepEqual(requests, [])
+  await send('root', 'Включи Swarm и проверь приватную задачу')
+  assert.deepEqual(requests, [{ sessionID: 'root', messageID: 'request' }])
+  assert.equal((await h.state()).mode, 'balanced')
+  const message = { role: 'user', id: 'request', content: [] }
+  h.sessions.other = { ...h.sessions.root }
+  await h.context('other', '', [message])
+  assert.equal((await h.state('other')).mode, 'balanced')
+  await h.context('root', '', [{ ...message, role: 'assistant' }])
+  assert.equal((await h.state()).mode, 'balanced')
+  await h.context('root', '', [message])
+  assert.equal((await h.state()).run.mode, 'maximum')
+  assert.equal((await (await setup(t, h)).state()).mode, 'maximum')
+})
+
+test('a command upgrades Fast in place and keeps previous edit, checks, limits and usage', async t => {
+  const h = await setup(t, { request: input => ({ ...input, accepted: true }) })
+  await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { test: 'check', lint: 'lint', build: 'build' } }))
+  h.sessions.root.tokens = { input: 0 }
+  await h.configure({ mode: 'fast', quiet: true, optimize: false, note: 'Keep this' })
+  await h.context(); await h.tool('edit', { path: 'cart.js' }); await h.tool('shell', { command: 'npm test' })
+  await h.emit('session.usage.updated', 120, 'root', { input: 42 })
+  const text = 'Выложись на максимум', msg = { id: 'cmd', role: 'user', content: [{ type: 'text', text }] }
+  await h.hooks.prompt({ sessionID: 'root', messageID: msg.id, prompt: { text } })
+  assert.match(await h.context('root', '', [msg]), /Accelerator maximum\./)
+  const { run, note, quiet, optimize } = await h.state()
+  assert.equal(note, 'Keep this'); assert(quiet && !optimize)
+  assert.equal(run.started, 100); assert.equal(run.tokens, 42); assert.equal(run.parallel, 1)
+  assert.equal(run.review, 'pending')
+  assert.deepEqual(Object.fromEntries(run.checks.map(c => [c.name, c.status])), { 'npm test': 'passed', 'npm run lint': 'pending', 'npm run build': 'pending' })
+})
+
+test('limits in a delivered command also apply when another message arrives in the same step', async t => {
+  const h = await setup(t, { request: input => ({ ...input, accepted: true }) })
+  await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { test: 'test', build: 'build' } }))
+  const text = 'Включи Swarm, но не запускай тесты. У меня катка.'
+  await h.hooks.prompt({ sessionID: 'root', messageID: 'one', prompt: { text } })
+  await h.context('root', '', [{ role: 'user', id: 'one', content: [{ type: 'text', text }] },
+    { role: 'user', id: 'two', content: [{ type: 'text', text: 'Исправь корзину' }] }])
+  await h.tool('edit', { path: 'cart.js' })
+  const { run } = await h.state()
+  assert.equal(run.mode, 'maximum'); assert.equal(run.pressure, 'game'); assert.equal(run.parallel, 1)
+  assert.deepEqual(run.checks, [{ name: 'npm run build', status: 'pending' }])
+})
+
+test('unavailable Swarm keeps chat settings, and failed storage does not drop an accepted command', async t => {
+  const options = {}, h = await setup(t, options), text = 'Включи Swarm'
+  const submit = async id => {
+    await h.hooks.prompt({ sessionID: 'root', messageID: id, prompt: { text } })
+    return h.context('root', '', [{ id, role: 'user', content: [{ type: 'text', text }] }])
+  }
+  assert.match(await submit('missing'), /could not accept/)
+  assert.equal((await h.state()).run.mode, 'balanced')
+  options.request = input => ({ ...input, accepted: true }); options.fail = true
+  assert.match(await submit('once'), /could not be saved/)
+  const state = await h.state()
+  assert(state.storageError); assert.equal(state.mode, 'balanced'); assert.equal(state.run.mode, 'maximum')
+  assert.equal(h.store.size, 0)
+})
 
 test('Build sees relevant paths; settings are scoped, serialized and pinned to this turn', async t => {
   const h = await setup(t)
@@ -306,6 +378,16 @@ test('simultaneous chats with different path settings request only the necessary
   h.sessions.other.time = { busy: 200 }; await h.context('other', 'Fix login')
   assert.deepEqual((await h.state('other')).commands, ['npm run typecheck'])
   assert.equal((await h.state('other')).count, 3)
+})
+
+test('council members stay independent of board suggestions while their usage counts', async t => {
+  const h = await setup(t, { room: { enabled: true, people: [{ sessionID: 'w', council: true }] } })
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' }, tokens: { input: 0 } }
+  h.sessions.root.tokens = { input: 0 }
+  await h.context()
+  assert.equal(await h.context('w'), '')
+  await h.emit('session.step.ended', 120, 'w', { input: 7, output: 3 })
+  assert.equal((await h.state()).run.tokens, 10)
 })
 
 test('worker hints track changed assignments, files and permissions without notifying on each read', async t => {
