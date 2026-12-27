@@ -25,6 +25,9 @@ jobs:
       - name: Build ZIP and test install, update and rollback in an isolated profile
         shell: powershell
         run: |
+          # Use one absolute path: Windows can expose the same temp folder
+          # under a short profile name to Node and a long name to .NET.
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
           .\scripts\release.ps1
           .\scripts\test-update.ps1
           foreach ($release in '0.3.1','0.4.0','0.4.1','0.5.0','0.5.1','0.5.2','0.6.0','0.6.1','0.8.0','0.11.0') {
