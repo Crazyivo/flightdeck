@@ -29,9 +29,9 @@ type Actions = {
 }
 const modes = { fast: "Fast", balanced: "Balanced", maximum: "Maximum" }
 const help = {
-  fast: "Одна основная проверка. Swarm запускает по одному исполнителю.",
-  balanced: "Тесты, типы и сборка, если доступны. До 3 исполнителей одновременно.",
-  maximum: "Все проверки, включая линтер. С включённым Swarm — до 6 исполнителей одновременно и отдельное ревью.",
+  fast: "Одна основная проверка. В Swarm до 3 исполнителей одновременно.",
+  balanced: "Тесты, типы и сборка, если доступны. В Swarm до 5 исполнителей одновременно.",
+  maximum: "Все проверки, включая линтер. В Swarm до 8 исполнителей одновременно и отдельное место для независимого ревью.",
 }
 const ink = "text-strong", muted = "text-base"
 const row = { w: "full", align: "center", gap: 8 } as const
@@ -227,8 +227,8 @@ export function panel(view: View, width: number, state: State | undefined, a: Ac
       detail(help[state.mode]), state.partial && state.indexing && detail("Часть файлов недоступна или достигнут лимит индекса."),
       toggle("quiet", "Тихий режим в этом чате", state, a),
       state.quiet !== undefined && detail(state.quiet || run?.active && run.pressure
-        ? `${!state.quiet && run?.pressure ? reasons[run.pressure] + ". " : ""}Swarm выдаёт по одному заданию. Модель получает просьбу запускать проверки по очереди.`
-        : "При высокой нагрузке Accelerator сам уменьшит число одновременных задач."),
+        ? `${!state.quiet && run?.pressure ? reasons[run.pressure] + ". " : ""}Сейчас лимит Swarm — 1 исполнитель. Начатые задания продолжаются. Модель получает просьбу запускать проверки по очереди.`
+        : "При высокой нагрузке или сообщении об игре лимит Swarm снижается до 1 исполнителя."),
       run && rule(), run && timing(run, width), run && discovery(run),
       !!state.history?.length && rule(), !!state.history?.length && comparison(state.history),
     ])),

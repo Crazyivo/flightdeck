@@ -57,6 +57,14 @@ test('editing after verification invalidates evidence', () => {
   const r = start(); plan(r); check(r); shell(r, 0); r.observe({ tool: 'patch', status: 'completed' })
   assert.throws(() => pass(r))
 })
+test('a new assignment requires fresh integration checks and shares the original step budget', () => {
+  const r = start(); plan(r); check(r); shell(r, 0)
+  r.charge('first', 'root', { input: 10 })
+  r.observe({ tool: 'swarm', input: { action: 'reassign' }, status: 'completed' })
+  assert(r.hasTeam); assert.equal(r.snapshot().stepLimit, 20); assert.equal(r.snapshot().steps, 1)
+  assert.throws(() => pass(r), /нужна проверка/)
+  shell(r, 0); pass(r)
+})
 test('explicit tests require a fresh foreground command even without Accelerator', () => {
   for (const source of ['user', 'plan']) {
     const r = new Run('root', 1, budgetSettings(), {}, source === 'user' ? 'Fix the bug and run tests' : '')

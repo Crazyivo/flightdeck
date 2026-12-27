@@ -47,7 +47,7 @@ try {
     [IO.Directory]::Move((Join-Path $root 'token-meter'), (Join-Path $root 'unrelated'))
     & $installer Install
     & $installer Install
-    Assert-Package $pack 45
+    Assert-Package $pack 52
     node (Join-Path $PSScriptRoot 'installed.mjs') $root
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve installed plugins' }
     $changed = Join-Path $root 'token-meter\metrics.ts'
@@ -66,6 +66,8 @@ try {
             'b9fb977d25b6e61d6a1f181c6690eede093b077fd4c16c4d2db0602c77a8cc91' { $from = '0.5.0'; $count = 38 }
             '6a8c3cfb946bfe1bccc4e2a914f31a68b8298d402dda0769e4757015fcfa5808' { $from = '0.5.1'; $count = 38 }
             '28c2da5044f5ed3568876bd1466981b9391a7de4845609fcf116511fe4ab9956' { $from = '0.5.2'; $count = 38 }
+            'd121db9c877dc517e8272eb0cb162eccb1ae644ffc38bc8b6c0d611a7ac4d2ec' { $from = '0.6.0'; $count = 45 }
+            '6b682f404e6cec6a87b9746f639802dc85e9f0ab4bfd2d5cbf75e1b2341fb537' { $from = '0.6.1'; $count = 45 }
             default { throw 'Unknown previous release archive' }
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)
@@ -77,19 +79,16 @@ try {
         [void][IO.Directory]::CreateDirectory($vector)
         [IO.File]::WriteAllText((Join-Path $vector 'server.js'), 'existing')
         & $oldInstaller Install
-        if ($from -eq '0.5.2') {
-            # All five previous plugins must match byte for byte. Only Cortex is new.
-            & $installer Install
-            Assert-Package $old $count
-        } else {
-            Expect-Conflict Install
-            Assert-Package $old $count
-            & $oldInstaller Uninstall
-            & $installer Install
-        }
-        Assert-Package $pack 45
+        # Swarm and Cortex have changed. Preflight must leave the old pack intact.
+        Expect-Conflict Install
+        Assert-Package $old $count
+        if (Test-Path -LiteralPath (Join-Path $root 'injector')) { throw 'Partial upgrade' }
+        & $oldInstaller Uninstall
+        & $installer Install
+        Assert-Package $pack 52
         & $installer Uninstall
         if (Test-Path -LiteralPath (Join-Path $root 'cortex')) { throw 'Cortex still installed' }
+        if (Test-Path -LiteralPath (Join-Path $root 'injector')) { throw 'Injector still installed' }
         & $oldInstaller Install
         Assert-Package $old $count
         & $oldInstaller Uninstall
@@ -102,7 +101,7 @@ try {
     & $installer Install
     if (!(Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.config\opencode\plugins\mission-control\plugin.toml'))) { throw 'Wrong default path' }
     & $installer Uninstall
-    Write-Host 'PASS: checksum, paths, 45 files, server imports, conflicts, repeated install/removal, unrelated plugins'
+    Write-Host 'PASS: checksum, paths, 52 files, server imports, conflicts, repeated install/removal, unrelated plugins'
 } finally {
     $env:XDG_CONFIG_HOME = $beforeConfig
     $env:USERPROFILE = $beforeHome

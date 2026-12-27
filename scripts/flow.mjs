@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 
-// Exercise the advisor and four server modules from source and from the installed ZIP.
+// Exercise the advisor and server modules from source and from the installed ZIP.
 // The host supplies deterministic session events and shell receipts. No model,
 // external commands, network, user profile or persistent storage are needed.
 export async function exercise(plugins, advisor) {
@@ -17,11 +17,16 @@ export async function exercise(plugins, advisor) {
   const emit = async (name, event) => { for (const fn of hooks.get(name) ?? []) await fn(event) }
   const rpc = Object.assign(({ id, methods }) => Object.fromEntries(Object.keys(methods).map(name =>
     [name, async arg => api[id][name](arg)])), {
-    register({ id }, methods) { api[id] = methods; return { events: { emit: async () => {} } } },
+    register({ id }, methods) { api[id] = methods; return { events: { emit: async () => {} }, dispose: async () => { delete api[id] } } },
   })
   let seq = 0, epoch = Date.now()
   const host = {
     location, rpc, permission: { hook, assert: async () => {} },
+    experimental: { generate: { async text(input) {
+      assert.deepEqual(input.model, model)
+      assert.deepEqual(JSON.parse(input.prompt.split('\n').at(-1)), { draft: 'проверь корзину' })
+      return { text: JSON.stringify({ prompt: 'Проверь корзину.' }) }
+    } } },
     agent: {
       list: async () => ({ data: Object.values(agents) }),
       transform: fn => fn({ get: id => agents[id], update: (id, change) => change(agents[id] = { id }) }),
@@ -82,6 +87,9 @@ export async function exercise(plugins, advisor) {
       const storage = { get: async k => values.get(k), set: async (k, v) => values.set(k, v) }
       dispose.push(await plugin.setup({ ...host, storage }))
     }
+    const edit = await api.injector.improve({ text: 'проверь корзину', model }, { signal: new AbortController().signal })
+    assert.equal(JSON.parse(edit.text).prompt, 'Проверь корзину.')
+    assert.equal(sessions.size, 0)
     // Use the registered state handlers, including their real empty-draft responses.
     const server = { async RpcAsync(plugin, method, input, options) {
       assert.equal(method, 'state')
@@ -113,8 +121,8 @@ export async function exercise(plugins, advisor) {
     for (const s of sessions.values()) s.time.busy = epoch + 100
     assert.equal((await api.swarm.state(fast)).enabled, false)
     await api.swarm.change({ ...fast, op: 'enable' })
-    assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 6 })
-    assert.deepEqual(await api.accelerator.policy(fast), { mode: 'fast', parallel: 1 })
+    assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 8 })
+    assert.deepEqual(await api.accelerator.policy(fast), { mode: 'fast', parallel: 3 })
     assert.equal(await suggest('Подготовь релиз', fast.sessionID), 'maximum')
     assert.equal(await suggest('Подготовь релиз'), 'maximum')
     assert.equal(await suggest('Сделай фронт и бэк', sessionID), undefined)
@@ -155,18 +163,24 @@ export async function exercise(plugins, advisor) {
     // coordinators have the same model, agent, provider and project directory.
     await emit('prompt', fast)
     const unrelated = await context(fast.sessionID, 'Read the modules')
-    assert.ok(!unrelated.tools.cortex_save && !unrelated.system.some(p => p.text.includes('Storefront')))
+    assert.ok(unrelated.tools.cortex_save && !unrelated.system.some(p => /Storefront|Prices use cents/.test(p.text)))
+    const folder = await api.cortex.state(fast)
+    assert.equal(folder.space, folder.folder.id); assert.equal(folder.notes.length, 0)
+    await invoke(fast.sessionID, 'cortex_save', { text: 'Cart uses a fixed discount.' })
+    assert.equal((await api.cortex.state(owner)).notes.length, 2)
     await invoke(fast.sessionID, 'autopilot', { action: 'plan', plan: ['Read modules'] })
-    await invoke(fast.sessionID, 'swarm', { action: 'add', tasks: ['cart', 'tax'].map(name =>
+    const readers = ['cart', 'tax', 'shipping', 'stock']
+    await invoke(fast.sessionID, 'swarm', { action: 'add', tasks: readers.map(name =>
       ({ name, role: 'Read', focus: name, brief: `Inspect ${name}.js` })) })
     await tick()
     const queued = await api.swarm.state(fast)
-    assert.equal(queued.parallel, 1)
-    assert.deepEqual(queued.people.map(p => p.state), ['working', 'waiting'])
+    assert.ok([1, 3].includes(queued.parallel)) // Local load may temporarily limit starts.
+    assert.deepEqual(queued.people.map(p => p.state), readers.map((_, i) => i < queued.parallel ? 'working' : 'waiting'))
     const first = sessions.get(queued.people[0].sessionID)
     assert.equal(first.metadata.swarmOwner, fast.sessionID)
     const work = await context(first.id, first.messages.at(-1).text)
-    assert.ok(!work.tools.cortex_save && !work.system.some(p => p.text.includes('Storefront')))
+    assert.ok(!work.tools.cortex_save && !work.system.some(p => /Storefront|Prices use cents|Cortex reference/.test(p.text)))
+    assert(work.system.some(p => p.text.includes('Cart uses a fixed discount.')))
     assert(work.system.some(part => part.text.includes('Accelerator fast:')))
     await api.accelerator.configure({ ...fast, mode: 'balanced', quiet: true })
     assert.equal((await api.accelerator.state({ sessionID: first.id })).mode, 'fast')
@@ -178,6 +192,7 @@ export async function exercise(plugins, advisor) {
       assert.equal(room.parallel, 1)
       assert.equal(room.people.length, 1)
       const review = await context(worker.id, worker.messages.at(-1).text)
+      assert(!review.system.some(p => /Prices use cents|Cart uses a fixed discount/.test(p.text)))
       assert(review.system.some(part => part.text.includes('Accelerator maximum:')))
       assert.equal(worker.metadata.swarmOwner, owner.sessionID)
       assert.equal((await api.accelerator.state({ sessionID: worker.id })).mode, 'maximum')
@@ -195,17 +210,21 @@ export async function exercise(plugins, advisor) {
     events.emit('event', { type: 'session.execution.succeeded', created: epoch + 250, data: owner })
     await tick()
     assert.equal((await api.swarm.state(fast)).people[0].state, 'working')
-    for (const name of ['cart', 'tax']) {
+    for (const name of readers) {
       const room = await api.swarm.state(fast)
       const worker = sessions.get(room.people.find(p => p.name === name).sessionID)
+      if (name !== 'cart') {
+        const other = await context(worker.id, worker.messages.at(-1).text)
+        assert(!other.system.some(p => /Prices use cents|Cart uses a fixed discount/.test(p.text)))
+      }
       worker.messages.push({ type: 'assistant', id: `msg${++seq}`, finish: 'stop', content: [{ type: 'text', text: 'Done' }] })
       worker.reply.resolve(); await tick()
     }
-    assert.deepEqual((await api.swarm.state(fast)).people.map(p => p.state), ['done', 'done'])
+    assert.deepEqual((await api.swarm.state(fast)).people.map(p => p.state), readers.map(() => 'done'))
     events.emit('event', { type: 'session.execution.interrupted', created: epoch + 260, data: fast })
     await tick()
     assert.deepEqual(await api.accelerator.policy(fast), { mode: 'balanced', parallel: 1 })
-    assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 6 })
+    assert.deepEqual(await api.accelerator.policy(owner), { mode: 'maximum', parallel: 8 })
     const { run, history, pairs } = await api.accelerator.state(owner)
     const { run: pilot } = await api.autopilot.state(owner)
     assert.equal(run.review, 'passed'); assert.equal(run.complete, true); assert.equal(run.pressure, 'game')

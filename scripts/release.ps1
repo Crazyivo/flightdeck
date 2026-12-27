@@ -10,10 +10,11 @@ $stage = Join-Path $dist ([guid]::NewGuid().ToString('N'))
 $out = Join-Path $stage $name
 $zip = Join-Path $dist "$name.zip"
 $files = @{
+    'injector' = 'package.json','server.js','gui/init.ts','gui/prompt.ts','gui/plugin.toml','gui/tsconfig.json'
     'cortex' = 'package.json','memory.js','server.js','gui/init.ts','gui/view.ts','gui/plugin.toml','gui/tsconfig.json'
     'accelerator' = 'package.json','project.js','discovery.js','context.js','insights.js','run.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/view.ts','gui/advisor.ts'
     'autopilot' = 'package.json','run.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/budget.ts','gui/view.ts'
-    'swarm' = 'package.json','team.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/map.ts','gui/panel.ts','gui/state.ts'
+    'swarm' = 'package.json','team.js','adaptive.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/map.ts','gui/panel.ts','gui/state.ts'
     'mission-control' = 'init.ts','plugin.toml','sessions.ts','tsconfig.json','view.ts'
     'token-meter' = 'init.ts','plugin.toml','metrics.ts','panels.ts'
 }

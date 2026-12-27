@@ -80,14 +80,15 @@ function instructions(run) {
   // but only remind the model after edits or an actual failed check.
   if (!run.swarm && run.agent === 'build' && !run.failures.size) {
     // Preserve the model's prompt cache when the user already gave every command.
-    if (!run.changed || run.complete || !run.manual && run.pending.every(k => run.explicit.has(run.checks[k])) && !run.together.length && !(run.pressure && run.pending.length > 1)) return ''
+    if (!run.changed || run.complete || !run.manual && run.pending.every(k => run.explicit.has(run.checks[k])) && !run.together.length && !(run.serialChecks && run.pending.length > 1)) return ''
   }
   if (!run.swarm && !run.changed && !run.failures.size && !run.required.size) return ''
   const guide = [`Accelerator ${run.mode}.`]
   if (run.swarm) {
-    const areas = new Set(run.hints.map(f => f.replace(/^(src|lib|packages)\//, '').split('/')[0].split('.')[0]))
-    const parallel = run.parallel, suggested = Math.min(parallel, Math.max(1, areas.size))
-    guide.push(`Swarm: work alone on small/serial tasks. Estimate: ${suggested} workstream(s), up to ${parallel} concurrent. Split independent files only; use after for dependencies. Reuse peer results.`)
+    const parallel = run.parallel
+    guide.push(`Swarm: assess independent work immediately from the request. Work alone on small or serial tasks. Allow up to ${parallel} concurrent worker${parallel === 1 ? '' : 's'} within available slots, user limits and budget.`)
+    if (parallel > 1 && !run.serial) guide.push('Start ready tasks together with swarm(action="add"). Expand the team while peers run if new independent work emerges.')
+    guide.push('Assign files exclusively. Use after only for real dependencies. Reuse peer results, integrate and verify all changes.')
     if (run.mode === 'maximum') guide.push('Reserve one of nine slots for final independent Swarm review.')
   }
   if (run.changed || run.required.size || run.failed.size) {
@@ -181,14 +182,29 @@ export default {
       run.pressure = settings(run.sessionID).quiet ? 'quiet' : run.game ? 'game' : load.sample()
     }
     const active = run => run && !run.ended && runs.get(run.sessionID) === run
-    const board = sessionID => swarm.state({ sessionID }).catch(() => null)
+    async function board(run) {
+      let room
+      try { room = await swarm.state({ sessionID: run.sessionID }) } catch { return }
+      if (!active(run) || room?.enabled !== true || (room.sessionID !== undefined && room.sessionID !== run.sessionID)) return
+      // An optional RPC can recover after preparation. Once observed, the
+      // team and its review requirement stay pinned to this execution.
+      run.swarm = true
+      return room
+    }
     async function membership(parent, sessionID) {
-      const room = await board(parent.sessionID)
-      if (active(parent) && room?.enabled && room.people?.some(p => p.sessionID === sessionID)) return room
+      const room = await board(parent)
+      if (active(parent) && Array.isArray(room?.people) && room.people.some(p => p.sessionID === sessionID)) return room
+    }
+    async function linkWorker(parent, sessionID) {
+      const room = await membership(parent, sessionID)
+      if (!room || !active(parent)) return false
+      if (links.get(sessionID)?.run !== parent) links.set(sessionID, { run: parent, reviewer: room.reviewerID === sessionID,
+        discovery: new Discovery(directory, parent.started) })
+      return true
     }
     async function workerRun(sessionID) {
       const linked = links.get(sessionID)?.run
-      if (linked || !sessionID || ![...runs.values()].some(r => r.swarm && !r.ended)) return linked
+      if (linked || !sessionID || ![...runs.values()].some(r => !r.ended)) return linked
       // A new worker is visible on the board before its first context hook.
       // Confirm membership without attaching any tool or token accounting yet.
       const worker = await ctx.session.get({ sessionID }).catch(() => null)
@@ -213,8 +229,11 @@ export default {
       const repairs = memory.repairs.filter(f => index.files.includes(f))
       const hide = parent || run && !run.indexing
       const pairs = run?.indexing && optimizing(run) ? memory.pairs.filter(pair => pair.every(f => index.files.includes(f))) : []
+      // The RPC schema rejects own keys with undefined values, even in arrays.
+      const summary = history.summary()
+      for (const row of summary) if (row.tokens === undefined) delete row.tokens
       return { sessionID, scope: parent ? 'worker' : 'chat', ...selected, note: hide ? '' : memory.note, runners: hide ? [] : memory.runners, repairs, pairs,
-        history: history.summary(), symbolCount: run?.indexing && run.suggestions ? sources.get(sessionID)?.count ?? 0 : 0,
+        history: summary, symbolCount: run?.indexing && run.suggestions ? sources.get(sessionID)?.count ?? 0 : 0,
         count: index.files.length, partial: index.partial,
         indexing: !!run?.indexing, commands: Object.values(checks(index)),
         storageError, monitoring, ...(run ? { run: run.snapshot() } : {}) }
@@ -349,13 +368,15 @@ export default {
       },
     })
     function notify(sessionID) { void rpc.events.emit('changed', { sessionID }).catch(() => {}) }
-    async function review(run) {
-      if (!run.review) return true
+    async function review(run, refresh = false) {
+      if (!run.review && !refresh) return true
       const { revision, reviewRound } = run, request = Symbol()
       run.reviewRequest = request
-      const room = await board(run.sessionID)
+      const room = await board(run)
       if (runs.get(run.sessionID) !== run || run.ended || run.revision !== revision ||
           run.reviewRound !== reviewRound || run.reviewRequest !== request) return false
+      // A newly detected team must start a fresh review of this revision.
+      if (!run.review) return true
       run.review = room?.review || 'unavailable'
       if (run.review === 'approved' && !run.reviewedBy(room.reviewerID)) run.review = 'changes'
       return true
@@ -394,9 +415,7 @@ export default {
     }
     async function prepare(run, current, query) {
       try {
-        await Promise.all([refreshIndex(run, { initial: current, query }), board(run.sessionID).then(room => {
-          if (active(run)) run.swarm = !!room?.enabled
-        })])
+        await Promise.all([refreshIndex(run, { initial: current, query }), board(run)])
       } finally {
         run.ready = undefined
         if (active(run)) notify(run.sessionID)
@@ -423,12 +442,7 @@ export default {
       if (owner) {
         const parent = runs.get(owner)
         if (!active(parent) || parent.agent !== current.agent) return
-        if (links.get(sessionID)?.run !== parent) {
-          const room = await membership(parent, sessionID)
-          if (!room || !active(parent)) return
-          if (links.get(sessionID)?.run !== parent) links.set(sessionID, { run: parent, reviewer: room.reviewerID === sessionID,
-            discovery: new Discovery(directory, parent.started) })
-        }
+        if (links.get(sessionID)?.run !== parent && !await linkWorker(parent, sessionID)) return
         const ownerSession = await ctx.session.get({ sessionID: owner })
         if (!local(ownerSession) || ownerSession.agent !== parent.agent || ownerSession.time.busy !== parent.started) return
         if (!(ownerSession.permissions ?? []).every(unrestricted)) revoke(parent)
@@ -439,14 +453,14 @@ export default {
         parent.usage.add(sessionID, current.tokens ?? { input: 0 })
         parent.usage.record(sessionID, current.tokens)
         if (link.reviewer) {
-          // Direct follow-ups (including a message from the panel) can start
-          // another reviewer turn without a new swarm(action="review") call.
+          // Swarm can start the final review on idle or via a direct follow-up
+          // without a coordinator tool call. Only a new turn starts a round.
           const started = current.time.busy
           if (link.started !== started) {
             if (link.started > started) return
             link.started = started
-            parent.inspectedBy.delete(sessionID)
-            if (parent.review) {
+            if (!parent.writes && (parent.needsReview || parent.review)) {
+              parent.inspectedBy.clear()
               parent.reviewRound++
               parent.review = 'working'
             }
@@ -520,10 +534,26 @@ export default {
       if (text) event.system.push({ type: 'text', text })
     })
     await ctx.tool.hook('execute.before', async event => {
-      const run = runs.get(event.sessionID) ?? links.get(event.sessionID)?.run
+      let run = runs.get(event.sessionID) ?? links.get(event.sessionID)?.run
+      // A worker can reach its first edit before the board RPC has recovered.
+      // Confirm membership before allowing a write that would escape accounting.
+      if (!run && edits.has(event.tool) && runs.size) {
+        const worker = await ctx.session.get({ sessionID: event.sessionID })
+        const parent = runs.get(worker?.metadata?.swarmOwner)
+        if (active(parent) && local(worker) && worker.agent === parent.agent) {
+          if (!await linkWorker(parent, event.sessionID) || !active(parent)) {
+            throw Error('Accelerator: не удалось подтвердить участие исполнителя в Swarm. Правка остановлена.')
+          }
+          run = parent
+        }
+      }
       if (!run || run.ended) return
+      if (event.tool === 'swarm' && event.sessionID === run.sessionID && !run.swarm) {
+        await board(run)
+        if (!active(run)) return
+      }
       if (event.tool === 'autopilot' && event.input?.action === 'pass' && event.sessionID === run.sessionID) {
-        if (run.needsReview && !await review(run)) throw Error('Accelerator: дождись актуального одобрения ревью.')
+        if (run.mode === 'maximum' && !await review(run, true)) throw Error('Accelerator: дождись актуального одобрения ревью.')
         run.verify()
       }
       run.before(event)
@@ -538,6 +568,7 @@ export default {
       if (!run || run.ended) return
       const call = run.calls.get(`${event.sessionID}:${event.id}`)
       if (link?.run === run && call) link.discovery.observe(event, Date.now())
+      const wasChanged = run.changed
       const change = run.after(event)
       const files = project.snapshot?.files, source = sources.get(run.sessionID)
       if (!link && call && run.indexing && files && optimizing(run) &&
@@ -581,6 +612,9 @@ export default {
         if (change?.ignore || removed.length) pruneHints(project.snapshot?.files ?? [], run)
         if (run.indexing && change?.refresh) await refreshIndex(run)
       }
+      // Build can finish without an explicit Swarm call or AutoPilot pass. A
+      // completed check is another chance to recover before the idle hook.
+      if ((!wasChanged || call?.key) && run.changed && run.mode === 'maximum' && !run.swarm && active(run)) await board(run)
       if (!link && ['swarm_wait', 'read_board', 'swarm', 'post_message'].includes(event.tool)) await review(run)
       // Worker searches and board traffic don't change coordinator counters.
       if (!link || edits.has(event.tool)) notify(run.sessionID)

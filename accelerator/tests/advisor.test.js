@@ -101,8 +101,10 @@ test('checks optional plugins and never enables agents, switches models or sends
     assert.deepEqual(input, { sessionID: plugin === 'autopilot' ? '' : 'root' })
     assert.deepEqual(options, { server: 'local', directory: 'E:\\sites', timeout: 4 })
   }
-  assert.equal(await recommend('swarm', 'build', services({}, { enabled: true }), target), undefined)
-  assert.equal(await recommend('swarm', 'build', services({ mode: 'fast' }, { enabled: true }), target), 'parallel')
+  for (const mode of ['fast', 'balanced', 'maximum']) {
+    assert.equal(await recommend('swarm', 'build', services({ mode }, { enabled: true }), target), undefined)
+    assert.equal(await recommend('swarm', 'build', services({ mode }, { enabled: false }), target), 'swarm')
+  }
   for (const kind of ['swarm', 'swarmOff', 'autopilot']) assert.equal(await recommend(kind, 'build', services({}, null, null), target), undefined)
 })
 
@@ -164,6 +166,20 @@ async function desktop(t) {
     render(props = {}) { return slots.advice.render(view, { sessionId: input.session?.id, ...props }) ?? [] },
   }
 }
+
+test('mode help shows Swarm limits, the independent reviewer and the quiet override', async t => {
+  const h = await desktop(t)
+  h.input.narrow = true
+  h.server.plugins.accelerator.quiet = true
+  h.launcher().onPress(); await h.flush()
+  const panel = h.panel()
+  for (const [mode, limit] of [['fast', 3], ['balanced', 5], ['maximum', 8]]) {
+    const { help } = panel.find(x => x.key === 'acc-' + mode)
+    assert.match(help, new RegExp(`до ${limit} исполнителей одновременно`))
+    assert.equal(help.includes('независимого ревью'), mode === 'maximum')
+  }
+  assert.ok(panel.some(x => x.text?.includes('лимит Swarm — 1 исполнитель')))
+})
 
 test('a stale panel cannot configure another chat, and a late response cannot switch its mode', async t => {
   const h = await desktop(t), late = Promise.withResolvers()

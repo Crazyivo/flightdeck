@@ -112,6 +112,24 @@ test('only exact visible read duplicates within a turn collapse; history, calls,
   assert.equal(compact(messages, new Map()).repeats, 0)
 })
 
+test('Swarm capacity cannot widen foreground batches, including explicit extra checks in Fast', () => {
+  const checks = { test: 'npm test', typecheck: 'npm run typecheck', lint: 'npm run lint' }
+  for (const mode of ['fast', 'balanced', 'maximum']) {
+    const task = new Task({ directory: process.cwd(), sessionID: 'x', mode, swarm: true, checks, hints: [], started: 10,
+      query: 'npm test, npm run typecheck, npm run lint' })
+    task.batch = Object.keys(checks)
+    assert.deepEqual(task.pending, task.batch)
+    assert.deepEqual(task.together, mode === 'fast' ? [] : ['npm test', 'npm run typecheck'])
+    if (mode === 'fast') assert.match(task.guidance(), /one at a time/)
+    task.pressure = 'memory'
+    assert.deepEqual(task.together, [])
+    assert.match(task.guidance(), /one at a time/)
+    task.pressure = ''; task.request('Выполняй по очереди', true)
+    assert.deepEqual(task.together, [])
+    assert.deepEqual(task.pending, task.batch)
+  }
+})
+
 test('batch planner retains all obligations and tracks true concurrent shell calls, including partial failure', () => {
   const checks = { test: 'npm test', typecheck: 'npm run typecheck', build: 'npm run build' }
   const task = new Task({ directory: process.cwd(), sessionID: 'x', mode: 'balanced', checks, hints: [], started: 10 })

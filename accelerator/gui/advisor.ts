@@ -4,9 +4,8 @@ export const tips = {
   quiet: ["Тихий режим", "Чтобы снизить нагрузку, запускай проверки и задания Swarm по очереди. Режим сохранится в этом чате."],
   fast: ["Fast", "Для правки текста хватит одной основной проверки. Обязательные проверки сохранятся. Режим действует только в этом чате."],
   balanced: ["Balanced", "После правок пригодятся тесты, проверка типов и сборка, если они есть в проекте."],
-  parallel: ["Balanced", "В Fast исполнители Swarm работают по очереди. В Balanced могут работать до трёх одновременно."],
-  maximum: ["Maximum", "Для важных изменений включи все доступные проверки. С активным Swarm добавится ревью за дополнительные токены."],
-  swarm: ["Swarm", "Включи Swarm под полем ввода, чтобы разделить независимые части задачи. Каждый агент расходует токены."],
+  maximum: ["Maximum", "Для важных изменений включи все доступные проверки. С активным Swarm добавится независимое ревью за дополнительные токены."],
+  swarm: ["Swarm", "Включи Swarm под полем ввода для независимых задач. Команду можно расширить по ходу работы. Каждый исполнитель расходует токены."],
   swarmOff: ["Swarm выключен", "Включи Swarm под полем ввода до отправки. Текст запроса сам по себе не запускает команду. Агенты расходуют токены."],
   autopilot: ["AutoPilot", "Выбери AutoPilot в меню Build для работы по плану с проверкой и исправлениями. Перед отправкой проверь бюджет."],
   meter: ["Token Meter", "Посмотри расход токенов, время ответа и статистику моделей в этом чате."],
@@ -16,7 +15,7 @@ export const tips = {
   index: ["Индекс кода", "Включи индекс в разделе «Память», чтобы искать функции по имени в уже открытых файлах."],
 } as const
 export type Tip = keyof typeof tips
-type Intent = Exclude<Tip, "parallel" | "folder">
+type Intent = Exclude<Tip, "folder">
 const maxDraft = 4000
 
 // Only the active composer's plain text is classified. Never keep a copy of a
@@ -28,7 +27,7 @@ export function intent(draft: string): Intent | undefined {
   // Respect explicit choices and opt-outs, including requests about usage.
   if (/без (советов|плагинов|ускорителя)|не (предлагай|советуй|меняй режим|включай|переключай|показывай)|\b(no suggestions|no plugins|do not|don['’]t|never)\b/.test(text)) return
   if (/\bswarm\b|сварм/.test(text)) {
-    // A direct request warrants a switch reminder, even in Fast or quiet mode.
+    // A direct request warrants a switch reminder even in quiet mode.
     // A mention, a question or a refusal must not suggest enabling the team.
     if (/\?|(^|\s)(не|без) |\b(no|without|avoid|skip)\b|^(как |что |если |объясни|расскажи|how |what |if |explain )/.test(text)) return
     if (/(^|\s)(используй|задействуй|включи|подключи|запусти|давай через|сделай через|хочу,? что ?бы ты использовал|use|enable|start) (плагин |the )?(swarm\b|сварм(?![а-яё]))/.test(text)) return "swarmOff"
@@ -113,9 +112,7 @@ export async function recommend(want: Intent | undefined, agent: string, server:
   if (want === "swarm") {
     if (state.quiet) return
     const team = await status<{ sessionID: string; enabled: boolean }>(server, t, "swarm")
-    if (typeof team?.enabled !== "boolean") return
-    if (state.mode === "fast") return "parallel"
-    return team.enabled ? undefined : want
+    return team?.enabled === false ? want : undefined
   }
   if (state.indexing && !state.commands.length && (state.run?.manual || want === "fast")) return "folder"
   if (want === "fast") return state.mode === "balanced" && (!state.indexing || state.commands.length > 1) && agent === "build" ? want : undefined

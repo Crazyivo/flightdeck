@@ -1,13 +1,14 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import { empty, fixture } from "./state"
-import type { Board } from "./state"
+import { empty, fixture, isTab } from "./state"
+import type { Board, Tab } from "./state"
 import { panel } from "./panel"
 import { palette } from "./map"
 
 type Target = { id: string; serverId: string; directory: string }
 type Data = {
-  board: Board; page: string; pending: boolean; error: string; revision: number
+  board: Board; page: string; tab: Tab; cursor?: number; pending: boolean; error: string; revision: number
+  notes: Map<string, string>
   refresh: boolean; reading?: boolean; closing?: boolean; reveal?: boolean; draft?: string
 }
 type Snapshot = Board & { sessionID: string }
@@ -16,17 +17,28 @@ export default plugin.defineWindow((ctx) => {
   const Sessions = ctx.GetService("Sessions"), Server = ctx.GetService("Server")
   const Layout = ctx.GetService("Layout"), Composer = ctx.GetService("Composer")
   const Tabs = ctx.GetService("Tabs"), Toast = ctx.GetService("Toast")
+  const System = ctx.GetService("System")
   const changed = ctx.CreateSignal(), editor = ctx.CreateEditor()
   const chats = new Map<string, Data>()
+  let editing: Data | undefined
+  let tick: TaskHandle | undefined
   const key = (t: Target) => t.serverId + ":" + t.id
   const current = (t: Target) => Sessions.Routed()?.id === t.id && Sessions.Routed()?.serverId === t.serverId
   function get(t: Target) {
     let data = chats.get(key(t))
     if (!data) {
-      data = { board: empty(), page: "map", pending: false, error: "", revision: 0, refresh: false }
+      data = { board: empty(), page: "map", tab: "map", notes: new Map(), pending: false, error: "", revision: 0, refresh: false }
       chats.set(key(t), data)
     }
     return data
+  }
+  // The native editor is shared. Keep unsent board and direct messages with their recipient.
+  function edit(data?: Data, page = data?.page) {
+    if (editing === data && data?.page === page) return
+    if (editing && editor.Text()) editing.notes.set(editing.page, editor.Text())
+    editing = data
+    editor.SetText(data && page ? data.notes.get(page) ?? "" : "")
+    if (data && page) data.notes.delete(page)
   }
   function open(t: Target) {
     if (!current(t)) return
@@ -41,10 +53,13 @@ export default plugin.defineWindow((ctx) => {
     const previous = data.board
     data.board = snapshot
     data.error = ""
-    if (!snapshot.enabled || (snapshot.phase === "planning" && previous.phase !== "planning") ||
-        (!["map", "board", "core"].includes(data.page) && !snapshot.people.some(p => p.name === data.page))) {
-      data.page = "map"
-      if (current(t)) editor.SetText("")
+    if (snapshot.posts.length < previous.posts.length) data.cursor = undefined
+    if (!snapshot.enabled || snapshot.version < previous.version || (snapshot.phase === "planning" && previous.phase !== "planning") ||
+        (!isTab(data.page) && data.page !== "core" && !snapshot.people.some(p => p.name === data.page))) {
+      data.page = data.tab = "map"
+      data.cursor = undefined
+      data.notes.clear()
+      if (editing === data) editor.SetText("")
     }
     for (const p of snapshot.people) {
       if (p.sessionID && !previous.people.some(old => old.sessionID === p.sessionID)) Sessions.SetOwner(p.sessionID, { hideFromList: true })
@@ -103,7 +118,7 @@ export default plugin.defineWindow((ctx) => {
   function action(t: Target, op: "enable" | "disable" | "stop" | "post", text = "") {
     const data = get(t)
     if (data.pending) { if (op === "disable") data.closing = true; return }
-    const to = data.page === "board" ? "all" : data.page
+    const page = data.page, to = page === "board" ? "all" : page
     if (op === "post" && (!text.trim() || text.length > 3000)) { Toast.Info("Введи поручение до 3000 символов"); return }
     if (!Server.IsLive()) {
       if (op === "post") {
@@ -111,9 +126,10 @@ export default plugin.defineWindow((ctx) => {
         editor.SetText(""); changed.Fire()
       } else if (op === "stop") {
         data.board.phase = "stopped"
-        for (const p of data.board.people) if (p.state !== "done") p.state = "stopped"
+        for (const p of data.board.people) if (p.state !== "done") { p.state = "stopped"; p.endedAt = System.Now() }
+        if (data.board.slots) { data.board.slots.running = 0; data.board.slots.free = data.board.parallel ?? 0 }
         changed.Fire()
-      } else apply(t, op === "enable" ? fixture() : empty(), true)
+      } else apply(t, op === "enable" ? fixture(System.Now()) : empty(), true)
       return
     }
     data.pending = true
@@ -124,7 +140,10 @@ export default plugin.defineWindow((ctx) => {
         const result = await rpc(t, "change", { sessionID: t.id, op, ...(op === "post" ? { to, text } : {}) })
         apply(t, result, op === "enable")
         if (result.error) Toast.Error("Swarm", result.error)
-        else if (op === "post" && current(t) && editor.Text() === text) editor.SetText("")
+        else if (op === "post") {
+          if (editing === data && data.page === page && editor.Text() === text) editor.SetText("")
+          if (data.notes.get(page) === text) data.notes.delete(page)
+        }
       } catch {
         data.error = "Сервер не подтвердил действие. Проверь подключение Swarm."
         Toast.Error("Swarm", data.error)
@@ -197,7 +216,7 @@ export default plugin.defineWindow((ctx) => {
       const press = view.Handler(() => { if (!busy) toggle() })
       const caption = view.Handler(() => { if (on && t) open(t); else if (!busy) toggle() })
       return ui.row({ align: "center", gap: 4, px: 3, h: 26 }, [
-        ui.frame({ key: "swarm-label", role: "button", cursor: "pointer", onPress: caption, h: 26, px: 2, center: true,
+        ui.frame({ key: "swarm-label", role: "button", cursor: "pointer", onPress: caption, focusable: true, keys: ["Enter", "Space"], onKey: caption, h: 26, px: 2, center: true,
           label: "Swarm", help: on ? "Открыть команду" : "Подбирать агентов автоматически. Расходует дополнительные токены" }, [
           ui.text("Swarm", { size: 12, weight: "medium", color: on ? c.fg : c.text }),
         ]),
@@ -224,7 +243,7 @@ export default plugin.defineWindow((ctx) => {
     task.defer(() => { toolbar.Withdraw(); toolbar = addToolbar() })
   })
   ctx.AddCommand({ id: "toggle", title: "Swarm: включить или выключить", run: toggle })
-  ctx.AddPanel({ id: "team", title: "Swarm", icon: "users", pane: "side", width: 510, transient: true, launcher: false,
+  ctx.AddPanel({ id: "team", title: "Swarm", icon: "fork", pane: "side", width: 510, transient: true, launcher: false,
     mobile: { kind: "tab", title: "Swarm", order: 5 },
     onClose(props) {
       const t = Sessions.Routed()
@@ -235,20 +254,39 @@ export default plugin.defineWindow((ctx) => {
       if (!t || t.id !== props.sessionId) return null
       const data = chats.get(key(t))
       if (!data?.board.enabled) return null
-      const rev = `${changed.Version()}:${editor.Version()}`
-      return view.Memo("team", `${key(t)}:${rev}:${props.width}:${props.height}:${view.dark}:${view.reducedMotion}`, () => panel(view, props, data.board, {
-        editor, page: data.page, pending: data.pending, error: data.error, offline: !Server.IsLive(),
-        show(name, focus) {
-          if (data.page !== name) editor.SetText("")
-          data.page = name; changed.Fire()
-          if (focus) task.defer(() => editor.Focus())
+      const page = data.page, rev = `${changed.Version()}:${editor.Version()}`
+      const visible = () => current(t) && data.board.enabled && data.page === page
+      // Only redraw while a visible worker card has an advancing clock. Never poll the server.
+      const worker = data.board.people.find(p => p.name === page)
+      if (!tick && data.board.phase === "running" && worker && worker.endedAt == null &&
+          (worker.state === "working" && worker.startedAt != null || worker.state === "waiting" && worker.queuedAt != null)) {
+        tick = task.delay(1, () => { tick = undefined; changed.Fire() })
+      }
+      const show = (name: string, focus = false, draft = "") => {
+        if (!visible()) return
+        edit(data, name)
+        if (draft && !editor.Text()) editor.SetText(draft)
+        if (isTab(name)) data.tab = name
+        data.page = name; changed.Fire()
+        if (focus) task.defer(() => { if (current(t) && data.page === name) editor.Focus() })
+      }
+      return view.Memo("team", `${key(t)}:${rev}:${props.placement}:${props.width}:${props.height}:${view.dark}:${view.reducedMotion}`, () => panel(view, props, data.board, {
+        editor, page, show, now: System.Now(), tab: data.tab, cursor: data.cursor, pending: data.pending, error: data.error, offline: !Server.IsLive(),
+        seek(index) {
+          if (!visible()) return
+          data.cursor = index >= 0 && index < data.board.posts.length - 1 ? index : undefined
+          changed.Fire()
         },
-        stop: () => action(t, "stop"), send: () => action(t, "post", editor.Text()), retry: () => sync(t),
+        requestAgent() {
+          if (data.board.phase === "running" && data.board.slots?.available) show("core", true, "Добавь агента для ")
+        },
+        compose: () => { if (visible()) Composer.Focus() }, stop: () => { if (visible()) action(t, "stop") },
+        send: () => { if (visible() && editing === data) action(t, "post", editor.Text()) }, retry: () => { if (visible()) sync(t) },
       }))
     },
   })
   function routed(t?: Session | null) {
-    editor.SetText("")
+    edit(t && !t.parentId ? get(t) : undefined)
     changed.Fire()
     if (!t || t.parentId) return
     const data = get(t)

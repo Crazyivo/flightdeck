@@ -1,0 +1,7 @@
+id = "injector"
+name = "Injector"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Улучшить промпт в поле ввода и вернуть исходник. По нажатию текст черновика уходит выбранной модели отдельным запросом с расходом токенов."
+capabilities = ["server-rpc"]

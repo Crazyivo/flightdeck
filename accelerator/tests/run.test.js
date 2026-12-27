@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Task, checkName } from '../run.js'
+import { Task, checkName, modes } from '../run.js'
 
 const checks = { test: 'npm test', typecheck: 'npm run typecheck', build: 'npm run build', lint: 'npm run lint' }
 const task = (fields = {}) => new Task({ sessionID: 'main', started: 100, mode: 'balanced', directory: process.cwd(),
@@ -11,6 +11,20 @@ function call(run, tool, input, fields) {
   run.before(e); run.after(e)
 }
 const shell = (run, command, fields) => call(run, 'shell', { command }, fields)
+
+test('Swarm capacity varies independently of path budgets and recovers after pressure', () => {
+  for (const [mode, parallel, hints] of [['fast', 3, 3], ['balanced', 5, 6], ['maximum', 8, 10]]) {
+    const run = task({ mode, swarm: true })
+    assert.equal(modes[mode].hints, hints)
+    assert.equal(run.snapshot().parallel, parallel)
+    for (const reason of ['quiet', 'game', 'cpu', 'memory']) {
+      run.pressure = reason
+      assert.equal(run.parallel, 1)
+      run.pressure = ''
+      assert.equal(run.parallel, parallel)
+    }
+  }
+})
 
 test('modes choose progressive checks; explicit requirements always apply', () => {
   for (const [mode, names] of [['fast', ['test']], ['balanced', ['test', 'typecheck', 'build']], ['maximum', Object.keys(checks)]]) {

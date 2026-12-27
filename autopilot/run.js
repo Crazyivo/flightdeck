@@ -91,10 +91,11 @@ export class Run {
       if (edits.has(tool)) this.checks.clear()
       return
     }
-    if (tool === 'swarm' && ['add', 'review'].includes(input?.action) && status === 'completed') this.hasTeam = true
+    const assigned = tool === 'swarm' && ['add', 'reassign'].includes(input?.action)
+    if ((assigned || tool === 'swarm' && input?.action === 'review') && status === 'completed') this.hasTeam = true
     if (tool === 'question' || status === 'error') this.paused = true
     if (this.phase !== 'check') return
-    if (edits.has(tool) || tool === 'post_message' || (tool === 'swarm' && input?.action === 'add')) {
+    if (edits.has(tool) || tool === 'post_message' || assigned) {
       this.checks.clear()
       return
     }
@@ -151,7 +152,7 @@ export class Run {
   snapshot() {
     const { sessionID, started, preset, phase, active, fixes, steps, used, team } = this
     return { sessionID, started, preset, phase, label: labels[phase], active, fixes, steps, used, team,
-      members: this.workers.size, limit: this.limit.tokens }
+      members: this.workers.size, limit: this.limit.tokens, stepLimit: this.limit.steps }
   }
   instruction() {
     return `AutoPilot state: ${this.phase}. Planned items: ${this.plan.length}. Checks since check: ${[...this.checks].join(', ') || 'none'}. Failed check: ${this.failedCheck}. Remaining shared budget: ${Math.max(0, this.limit.tokens - this.used)} tokens including cache, ${Math.max(0, this.limit.steps - this.steps)} model steps, ${this.limit.fixes - this.fixes} fixes. ${this.final ? 'Finish now with a truthful summary, including any limitations.' : ''}`

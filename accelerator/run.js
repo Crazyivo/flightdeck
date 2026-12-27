@@ -4,9 +4,9 @@ import { normalize, visible } from './project.js'
 import { Usage } from './insights.js'
 
 export const modes = {
-  fast: { parallel: 1, hints: 3 },
-  balanced: { parallel: 3, hints: 6 },
-  maximum: { parallel: 6, hints: 10 },
+  fast: { parallel: 3, hints: 3 },
+  balanced: { parallel: 5, hints: 6 },
+  maximum: { parallel: 8, hints: 10 },
 }
 export const edits = new Set(['patch', 'apply_patch', 'edit', 'write'])
 const docs = /\.(?:mdx?|txt|rst|adoc)$/i
@@ -160,8 +160,10 @@ export class Task {
     return !this.reviewFiles.size || reads?.size === this.reviewFiles.size
   }
   get parallel() { return this.pressure ? 1 : modes[this.mode].parallel }
+  // Swarm slots and foreground shell batches have separate limits.
+  get serialChecks() { return this.mode === 'fast' || !!this.pressure || !!this.serial }
   get together() {
-    if (this.serial || this.busy || this.parallel < 2 || this.unavailable.size || this.failures.size) return []
+    if (this.serialChecks || this.busy || this.unavailable.size || this.failures.size) return []
     const group = this.pending.filter(k => this.batch.includes(k) && this.checks[k] && !this.excluded.has(k))
     return group.length < 2 ? [] : group.slice(0, 2).map(k => this.checks[k])
   }
@@ -220,7 +222,9 @@ export class Task {
       if (!names.length || names.some(({ file }) => !docs.test(file))) this.changed = true
       for (const { file: f, removed } of names) {
         if (!visible(f)) continue
-        if (ok && this.swarm && this.mode === 'maximum' && !docs.test(f)) {
+        // The first Swarm state lookup can fail. Preserve the full review
+        // scope even when the team is confirmed only after these edits.
+        if (ok && this.mode === 'maximum' && !docs.test(f)) {
           const key = normalize(path.resolve(this.directory, f))
           if (removed) this.reviewFiles.delete(key)
           else this.reviewFiles.add(key)
@@ -251,6 +255,9 @@ export class Task {
       }
       return
     }
+    // A successful coordinator operation also proves Swarm was active if
+    // its state RPC is still unavailable. Never lift this requirement mid-turn.
+    if (ok && (e.tool === 'swarm' || e.tool === 'swarm_wait')) this.swarm = true
     if (e.tool === 'autopilot' && e.input?.action === 'plan' && ok && Array.isArray(e.input.plan)) this.request(e.input.plan.join('\n'))
     if (e.tool === 'autopilot' && ['check', 'fail', 'blocked'].includes(e.input?.action) && ok) this.invalidate()
     // A stale result cannot certify the new revision. A denial still applies
@@ -305,7 +312,7 @@ export class Task {
     const guide = []
     if (missing.length) guide.push(`Pending: ${missing.join(', ')}.`)
     if (this.together.length) guide.push(`If independent and permitted, issue these as parallel foreground shell calls in one step: ${this.together.join(', ')}. Run other checks separately.`)
-    else if ((this.parallel === 1 || this.serial) && missing.length > 1) guide.push('Run checks one at a time.')
+    else if (this.serialChecks && missing.length > 1) guide.push('Run checks one at a time.')
     if (this.passed.size) guide.push(`Already passed: ${[...this.passed].map(k => this.command(k)).join(', ')}. Reuse until the next edit.`)
     if (this.unavailable.size) guide.push('Missing foreground result. Never retry a denial. Report unverified work or blocked.')
     else if (this.excluded.size && (this.manual || this.failures.size)) guide.push('Respect excluded checks. Report unverified work or blocked.')
@@ -315,10 +322,11 @@ export class Task {
   }
   snapshot(now = Date.now()) {
     const end = this.ended ?? now
+    const tokens = this.tokens ?? this.usage.tokens
     const times = Object.fromEntries(Object.entries(this.clocks).map(([k, clock]) => [k, clock.value(end)]))
     const keys = new Set([...this.required, ...this.failed, ...this.passed])
-    return { mode: this.mode, active: !this.ended, elapsed: Math.max(0, end - this.started), times, fixes: this.fixes,
-      tokens: this.tokens ?? this.usage.tokens, pressure: this.pressure, parallel: this.parallel, peakChecks: this.peakChecks,
+    return { mode: this.mode, active: !this.ended, started: this.started, elapsed: Math.max(0, end - this.started), times, fixes: this.fixes,
+      ...(tokens === undefined ? {} : { tokens }), pressure: this.pressure, parallel: this.parallel, peakChecks: this.peakChecks,
       together: this.together, compacted: this.compacted, repeats: this.repeats, cacheHits: this.cacheHits,
       diagnostics: [...this.diagnostics.values()], symbols: this.symbols,
       ...this.discovery.snapshot(), suggestions: this.suggestions,

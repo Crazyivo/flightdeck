@@ -1,17 +1,17 @@
 {
   "name": "opencode-swarm",
-  "version": "0.4.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "exports": {
     ".": "./server.js",
     "./gui-experimental": "./gui/plugin.toml"
   },
-  "files": ["server.js", "team.js", "gui"],
+  "files": ["server.js", "team.js", "adaptive.js", "gui"],
   "scripts": {
     "test": "node --test tests/*.test.js",
     "typecheck": "tsc --project gui/tsconfig.json",
-    "build": "node --check server.js && node --check team.js && npm run typecheck"
+    "build": "node --check server.js && node --check team.js && node --check adaptive.js && npm run typecheck"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",

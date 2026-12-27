@@ -7,6 +7,7 @@ import { EventEmitter, on } from 'node:events'
 import { setImmediate as tick } from 'node:timers/promises'
 import plugin from '../server.js'
 import { Load } from '../insights.js'
+import { Project } from '../project.js'
 
 async function setup(t, options = {}) {
   // CI host load should not select a different mode in integration tests.
@@ -75,9 +76,9 @@ test('Build sees relevant paths; settings are scoped, serialized and pinned to t
   assert.match(prompt, /cart\.js/); assert.doesNotMatch(prompt, /old-user-message|body-will-stay-local|With Swarm enabled/)
   assert.deepEqual(h.calls.map(c => c.action), ['glob', 'read'])
   await Promise.all([h.configure({ note: 'Решение: корзина в одном модуле.' }), h.configure({ mode: 'fast' })])
-  assert.deepEqual(await h.api.policy({ sessionID: 'root' }), { mode: 'balanced', parallel: 3, adaptive: true })
+  assert.deepEqual(await h.api.policy({ sessionID: 'root' }), { mode: 'balanced', parallel: 5, adaptive: true })
   assert.equal((await h.state()).mode, 'fast')
-  assert.equal((await h.api.policy({ sessionID: 'next' })).parallel, 3)
+  assert.equal((await h.api.policy({ sessionID: 'next' })).parallel, 5)
   assert(h.changed.every(v => Object.keys(v).join() === 'sessionID'))
   const restart = await setup(t, h)
   assert.equal((await restart.state()).mode, 'fast')
@@ -87,6 +88,42 @@ test('Build sees relevant paths; settings are scoped, serialized and pinned to t
   assert.equal((await separate.state()).mode, 'balanced')
 })
 
+test('Swarm guidance uses task dependencies and live capacity even without path suggestions', async t => {
+  const options = { room: { enabled: true, people: [] } }, h = await setup(t, options)
+  const prompt = await h.context()
+  assert.match(prompt, /cart\.js/)
+  await h.configure({ suggestions: false })
+  h.sessions.root.time.busy++
+  const guide = await h.context()
+  assert.equal(guide, prompt.split('\n')[0])
+  assert.doesNotMatch(guide, /Estimate:|\d+ workstream|cart\.js/)
+  assert.match(guide, /assess independent work immediately/i)
+  assert.match(guide, /up to 5 concurrent/)
+  assert.match(guide, /swarm\(action="add"\).*while peers run/)
+  assert.match(guide, /after only for real dependencies.*integrate.*verify/)
+  for (const reason of ['cpu', 'memory']) {
+    options.pressure = reason
+    const limited = await h.context()
+    assert.match(limited, /up to 1 concurrent/)
+    assert.doesNotMatch(limited, /swarm\(action="add"\)/)
+    assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 1)
+    options.pressure = ''
+    assert.equal(await h.context(), guide)
+  }
+  h.sessions.root.time.busy++
+  assert.doesNotMatch(await h.context('root', 'Выполняй по очереди'), /swarm\(action="add"\)/)
+})
+
+test('Maximum keeps project scan width at six, dropping to one under pressure', async t => {
+  const options = {}, h = await setup(t, options)
+  const get = t.mock.method(Project.prototype, 'get')
+  await h.configure({ mode: 'maximum' })
+  await h.context()
+  options.pressure = 'cpu'
+  h.sessions.root.time.busy++; await h.context()
+  assert.deepEqual(get.mock.calls.map(call => call.arguments[1]), [6, 1])
+})
+
 test('two concurrent chats and their Swarm workers keep independent limits, checks and review requirements', async t => {
   const h = await setup(t, { room: {}, board: ({ sessionID }) => ({ enabled: true, people: [{ sessionID: `${sessionID}-worker` }] }) })
   await writeFile(path.join(h.dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', typecheck: 'tsc', build: 'tsc', lint: 'eslint' } }))
@@ -94,12 +131,12 @@ test('two concurrent chats and their Swarm workers keep independent limits, chec
   const policy = sessionID => h.api.policy({ sessionID })
   await Promise.all([h.configure({ mode: 'maximum' }), h.configure({ sessionID: 'other', mode: 'fast' })])
   assert.deepEqual(h.changed.map(e => e.sessionID).sort(), ['other', 'root'])
-  assert.deepEqual(await policy('root'), { mode: 'maximum', parallel: 6 })
-  assert.deepEqual(await policy('other'), { mode: 'fast', parallel: 1 })
-  assert.deepEqual(await policy(''), { mode: 'balanced', parallel: 3 })
+  assert.deepEqual(await policy('root'), { mode: 'maximum', parallel: 8 })
+  assert.deepEqual(await policy('other'), { mode: 'fast', parallel: 3 })
+  assert.deepEqual(await policy(''), { mode: 'balanced', parallel: 5 })
   const [a, b] = await Promise.all([h.context(), h.context('other')])
-  assert.match(a, /6 concurrent/); assert.match(a, /independent Swarm review/)
-  assert.match(b, /1 concurrent/); assert.doesNotMatch(b, /independent Swarm review/)
+  assert.match(a, /8 concurrent/); assert.match(a, /independent Swarm review/)
+  assert.match(b, /3 concurrent/); assert.doesNotMatch(b, /independent Swarm review/)
   for (const id of ['root', 'other']) {
     const worker = `${id}-worker`
     h.sessions[worker] = { ...h.sessions[id], metadata: { swarmOwner: id } }
@@ -118,13 +155,13 @@ test('two concurrent chats and their Swarm workers keep independent limits, chec
   assert.equal(await h.context('unconfirmed'), '')
   await h.configure({ sessionID: 'other', mode: 'maximum', quiet: true })
   assert.equal((await h.state('other-worker')).mode, 'fast')
-  assert.equal((await policy('other-worker')).mode, 'fast'); assert.equal((await policy('root-worker')).parallel, 6)
+  assert.equal((await policy('other-worker')).mode, 'fast'); assert.equal((await policy('root-worker')).parallel, 8)
   await h.configure({ mode: 'fast', quiet: true })
   assert.deepEqual(await policy('root-worker'), { mode: 'maximum', parallel: 1, adaptive: true })
   await h.configure({ quiet: false })
-  assert.equal((await policy('root-worker')).parallel, 6)
+  assert.equal((await policy('root-worker')).parallel, 8)
   await h.emit('session.execution.interrupted', 150)
-  assert.deepEqual(await policy('root'), { mode: 'fast', parallel: 1 })
+  assert.deepEqual(await policy('root'), { mode: 'fast', parallel: 3 })
   h.sessions.other.time = { busy: 200 }; await h.context('other')
   assert.deepEqual(await policy('other'), { mode: 'maximum', parallel: 1, adaptive: true })
   assert.equal((await h.state('other')).run.pressure, 'quiet')
@@ -226,7 +263,7 @@ test('path suggestions are per chat and pinned; disabling keeps notes, worker li
   }
   const state = await h.state()
   assert.equal(state.run.suggestions, false); assert.deepEqual(state.run.hints, []); assert.equal(state.run.hintCount, 0)
-  assert.deepEqual(state.commands, ['npm test']); assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 6)
+  assert.deepEqual(state.commands, ['npm test']); assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 8)
   await h.tool('edit', { path: 'cart.js' }, 0, 'w')
   assert.match(await h.context(), /Pending: npm test/)
   const restored = await setup(t, h)
@@ -367,6 +404,106 @@ test('an old permission check cannot restore revoked paths or leak a saved proje
   assert.equal(await h.context(), '')
 })
 
+test('Maximum discovers Swarm at pass and requires fresh reads of files edited during an RPC outage', async t => {
+  const room = { enabled: true, people: [{ sessionID: 'r' }], reviewerID: 'r', review: 'approved' }
+  const options = { room, board: () => { throw Error('offline') } }, h = await setup(t, options)
+  h.sessions.root.agent = 'autopilot'
+  await h.configure({ mode: 'maximum' }); await h.context()
+  await h.tool('edit', { path: 'cart.js' }); await h.tool('edit', { path: 'tax.js' })
+  await h.tool('shell', { command: 'npm test' })
+  assert.equal((await h.state()).run.review, '')
+  const pass = () => h.tool('autopilot', { action: 'pass' })
+  options.board = undefined
+  await assert.rejects(pass(), /одобрение/)
+  assert.equal((await h.state()).run.review, 'pending')
+  assert(!(await h.state()).run.complete)
+  h.sessions.r = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  for (const files of [['tax.js'], ['tax.js', 'cart.js']]) {
+    room.review = 'working'; await h.tool('swarm', { action: 'review' }); await h.context('r')
+    for (const path of files) await h.tool('read', { path }, 0, 'r')
+    room.review = 'approved'
+    if (files.length === 1) await assert.rejects(pass(), /одобрение/)
+    else await pass()
+  }
+  assert((await h.state()).run.complete)
+  room.enabled = false
+  await assert.rejects(pass(), /одобрение/)
+  assert(!(await h.state()).run.complete)
+})
+
+test('Maximum recovers on the first edit so an idle Build can start independent review', async t => {
+  let calls = 0
+  const h = await setup(t, { room: { enabled: true, people: [] }, board() {
+    if (!calls++) throw Error('temporarily unavailable')
+  } })
+  await h.configure({ mode: 'maximum' }); await h.context()
+  await h.tool('edit', { path: 'cart.js' }); await h.tool('shell', { command: 'npm test' })
+  const { run } = await h.state()
+  assert.equal(run.review, 'pending'); assert(!run.complete)
+})
+
+test('Maximum retries worker membership before an edit and refuses untracked writes during an outage', async t => {
+  const options = { room: { enabled: true, people: [{ sessionID: 'w' }] } }, h = await setup(t, options)
+  h.sessions.root.agent = 'autopilot'
+  h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+  await h.configure({ mode: 'maximum' }); await h.context()
+  options.board = () => { throw Error('offline') }
+  assert.equal(await h.context('w'), '')
+  const write = () => h.tool('write', { path: 'cart.js' }, 0, 'w')
+  await assert.rejects(write(), /подтвердить участие/)
+  options.board = undefined
+  await write()
+  await h.tool('shell', { command: 'npm test' })
+  assert.equal((await h.state()).run.review, 'pending')
+  await assert.rejects(h.tool('autopilot', { action: 'pass' }), /одобрение/)
+})
+
+test('Build discovers Swarm after checks when preparation and the first edit both lost the RPC', async t => {
+  const options = { room: { enabled: true, people: [] }, board() { throw Error('offline') } }
+  const h = await setup(t, options)
+  await h.configure({ mode: 'maximum' }); await h.context(); await h.tool('edit', { path: 'cart.js' })
+  assert.equal((await h.state()).run.review, '')
+  options.board = undefined
+  await h.tool('shell', { command: 'npm test' })
+  const { run } = await h.state()
+  assert.equal(run.review, 'pending'); assert(!run.complete)
+})
+
+test('Swarm confirmation by a worker or a coordinator call survives a subsequent state outage', async t => {
+  for (const via of ['worker', 'policy', 'swarm', 'completed']) {
+    const options = {}, h = await setup(t, options)
+    h.sessions.root.agent = 'autopilot'
+    await h.configure({ mode: 'maximum' }); await h.context()
+    if (via !== 'completed') options.room = { enabled: true, people: [{ sessionID: 'w' }] }
+    h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
+    if (via === 'worker') assert.match(await h.context('w'), /Accelerator maximum/)
+    if (via === 'policy') assert.equal((await h.api.policy({ sessionID: 'w' })).mode, 'maximum')
+    if (via === 'swarm') {
+      const event = { sessionID: 'root', tool: 'swarm', id: 'failed', input: { action: 'add' } }
+      await h.hooks['execute.before'](event); await h.hooks['execute.after']({ ...event, status: 'error' })
+    }
+    if (via === 'completed') await h.tool('swarm', { action: 'add' })
+    options.room = undefined
+    await h.tool('edit', { path: 'cart.js' }, 0, via === 'worker' ? 'w' : 'root')
+    await h.tool('shell', { command: 'npm test' })
+    assert.equal((await h.state()).run.review, 'pending', via)
+    await assert.rejects(h.tool('autopilot', { action: 'pass' }), /одобрение/)
+  }
+})
+
+test('without Swarm, a disabled, missing or mismatched board cannot impose review on a new turn', async t => {
+  const options = { room: { enabled: true, people: [] } }, h = await setup(t, options)
+  h.sessions.root.agent = 'autopilot'
+  await h.configure({ mode: 'maximum' }); await h.context()
+  for (const room of [{ enabled: false }, undefined, { sessionID: 'another', enabled: true }]) {
+    options.room = room; h.sessions.root.time.busy++
+    await h.context(); await h.tool('edit', { path: 'cart.js' }); await h.tool('shell', { command: 'npm test' })
+    await h.tool('autopilot', { action: 'pass' })
+    const { run } = await h.state()
+    assert.equal(run.review, ''); assert(run.complete)
+  }
+})
+
 test('an in-flight review cannot certify a later edit even if the old reviewer approved', async t => {
   const room = { enabled: true, people: [{ sessionID: 'r' }], reviewerID: 'r', review: 'working' }
   const options = { room }, h = await setup(t, options)
@@ -383,6 +520,33 @@ test('an in-flight review cannot certify a later edit even if the old reviewer a
   slow.resolve({ ...room, review: 'approved' })
   await assert.rejects(pass, /одобрения/)
   assert.equal((await h.state()).run.review, 'pending'); assert(!(await h.state()).run.complete)
+})
+
+test('Maximum tracks an automatic final review without a coordinator review call', async t => {
+  const room = { enabled: true, people: [] }, h = await setup(t, { room })
+  h.sessions.root.agent = 'autopilot'
+  await h.configure({ mode: 'maximum' }); await h.context()
+  assert.equal((await h.state()).run.started, h.sessions.root.time.busy)
+  await h.tool('edit', { path: 'cart.js' }); await h.tool('edit', { path: 'tax.js' })
+  await h.tool('shell', { command: 'npm test' })
+  const pass = () => h.tool('autopilot', { action: 'pass' })
+  room.reviewerID = 'r'; room.people.push({ sessionID: 'r' }); room.review = 'working'
+  h.sessions.r = { ...h.sessions.root, metadata: { swarmOwner: 'root' }, time: { busy: 120 } }
+  assert.match(await h.context('r'), /fresh inspection/)
+  await h.tool('read', { path: 'cart.js' }, 0, 'r')
+  room.review = 'approved'; await assert.rejects(pass(), /одобрение/)
+  h.sessions.r.time.busy++; room.review = 'working'; await h.context('r')
+  await h.tool('read', { path: 'tax.js' }, 0, 'r')
+  room.review = 'approved'; await assert.rejects(pass(), /одобрение/)
+  h.sessions.r.time.busy++; room.review = 'working'; await h.context('r')
+  await h.tool('read', { path: 'cart.js' }, 0, 'r')
+  await h.context('r'); await h.tool('read', { path: 'tax.js' }, 0, 'r')
+  room.review = 'approved'; await h.context(); await pass()
+  assert.equal((await h.state()).run.review, 'passed')
+  await h.tool('edit', { path: 'cart.js' }); await h.tool('shell', { command: 'npm test' })
+  await h.context('r'); await h.tool('read', { path: 'cart.js' }, 0, 'r'); await h.tool('read', { path: 'tax.js' }, 0, 'r')
+  await assert.rejects(pass(), /одобрение/)
+  assert.equal((await h.state()).run.review, 'pending')
 })
 
 test('Maximum requires every edited source to be inspected by the same reviewer in one round', async t => {
@@ -457,7 +621,7 @@ test('AutoPilot refuses read-only evidence and a failed review; worker changes r
   h.sessions.root.agent = 'autopilot'
   h.sessions.w = { ...h.sessions.root, metadata: { swarmOwner: 'root' } }
   h.sessions.reviewer = { ...h.sessions.w }
-  await h.configure({ mode: 'maximum' }); assert.match(await h.context(), /6 concurrent/)
+  await h.configure({ mode: 'maximum' }); assert.match(await h.context(), /8 concurrent/)
   assert.match(await h.context('w'), /assigned files/)
   const review = await h.context('reviewer')
   assert.match(review, /fresh inspection/); assert.doesNotMatch(review, /reuse board|Local suggestions/)
@@ -614,6 +778,10 @@ test('the native shell plan is withdrawn for serial instructions, exclusions, lo
   assert.doesNotMatch(await afterEdit('Исправь, но не запускай тесты'), /parallel foreground|npm test/)
   await h.configure({ mode: 'fast' })
   assert.doesNotMatch(await afterEdit('Исправь корзину'), /parallel foreground/)
+  const explicit = await afterEdit('Исправь корзину, npm test, npm run typecheck')
+  assert.match(explicit, /one at a time/)
+  assert.doesNotMatch(explicit, /parallel foreground/)
+  assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 3)
 })
 
 test('verified co-edits persist as bounded path pairs; an edit or forget invalidates the association', async t => {
@@ -647,8 +815,30 @@ test('game and quiet mode throttle work without downgrading Maximum, verificatio
   await h.configure({ quiet: true }); h.sessions.root.time.busy = 200; await h.context()
   assert.equal((await h.api.policy({ sessionID: 'root' })).parallel, 1)
   assert.equal((await h.state()).run.pressure, 'quiet')
-  assert.equal((await h.configure({ quiet: false })).run.mode, 'maximum')
+  const resumed = await h.configure({ quiet: false })
+  assert.equal(resumed.run.mode, 'maximum'); assert.equal(resumed.run.parallel, 8)
   await assert.rejects(h.configure({ quiet: 'no' })); await assert.rejects(h.configure({ optimize: 42 }))
+})
+
+test('RPC state omits missing token counters from active runs and history while preserving measured zero', async t => {
+  const h = await setup(t)
+  const snapshot = async () => {
+    const state = await h.state()
+    assert.deepEqual(state, JSON.parse(JSON.stringify(state)))
+    return state
+  }
+  await snapshot(); await h.context()
+  assert(!Object.hasOwn((await snapshot()).run, 'tokens'))
+  await h.emit('session.execution.succeeded', 150)
+  const old = await snapshot()
+  assert(!Object.hasOwn(old.run, 'tokens')); assert(!Object.hasOwn(old.history[0], 'tokens'))
+  assert.equal(old.history[0].measured, 0)
+  h.sessions.root.time.busy = 200; await h.configure({ mode: 'fast' }); await h.context()
+  await h.emit('session.step.ended', 210, 'root', { input: 0 })
+  assert.equal((await snapshot()).run.tokens, 0)
+  await h.emit('session.execution.succeeded', 250)
+  const { run, history } = await snapshot()
+  assert.equal(run.tokens, 0); assert.equal(history.find(r => r.mode === 'fast').tokens, 0)
 })
 
 test('early auxiliary usage counts once, excluding earlier executions and abandoned starts', async t => {
