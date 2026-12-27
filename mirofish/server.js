@@ -10,6 +10,7 @@ const target = { sessionID: str }
 const job = { ...target, jobID: str }
 const definition = {
   id: 'mirofish', methods: {
+    usage: method(object({})),
     state: method(object({ ...target, page: { type: 'integer', minimum: 0 },
       filter: { type: 'string', enum: ['all', 'yes', 'maybe', 'no'] } }, ['sessionID'])),
     start: method(object({ ...target, idea: { ...str, maxLength: 12000 }, count: { type: 'integer', minimum: BATCH, maximum: MAX },
@@ -25,6 +26,15 @@ export default {
     const directory = normalize(ctx.location.directory)
     const running = new Map(), serial = new Map(), unsaved = new Map(), lifetime = new AbortController()
     const key = id => `review:${directory}:${id}`
+    const usage = new Map()
+    async function generate(req, opts) {
+      const result = await ctx.experimental.generate.text(req, opts)
+      const { providerID, id } = req.model, key = JSON.stringify([providerID, id])
+      const row = usage.get(key) ?? { model: { providerID, id }, input: 0, output: 0, calls: 0 }
+      row.input += req.prompt.length; row.output += result.text.length; row.calls++
+      usage.set(key, row)
+      return result
+    }
     // Only requests concerning the same chat share a transaction. No model call
     // holds this lock, so the panel can interrupt an active review immediately.
     function transact(id, fn) {
@@ -43,7 +53,7 @@ export default {
       running.set(id, run)
       unsaved.delete(id)
       run.promise = runReview(review, {
-        signal: control.signal, generate: (req, opts) => ctx.experimental.generate.text(req, opts), simulate,
+        signal: control.signal, generate, simulate,
         changed: () => notify(id),
       }).catch(() => {
         review.stage = 'failed'; review.active = 0; review.error = 'Проверка прервана. Можно продолжить со следующей группы.'
@@ -64,6 +74,7 @@ export default {
     const unavailable = 'Проверь MIROFISH_BACKEND и окружение Python или убери переменную для встроенной ленты.'
     const busy = 'Дождись завершения текущей проверки.'
     const handler = op => async input => {
+      if (op === 'usage') return { rows: Array.from(usage.values()) }
       const id = input.sessionID
       if (!await local(id)) throw Error('Открой основной чат текущей папки.')
       return transact(id, async () => {

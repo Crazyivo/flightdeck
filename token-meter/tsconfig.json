@@ -1,4 +1,4 @@
 {
   "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
-  "exclude": ["tests"]
+  "exclude": ["tests", "server.js", "updates.js"]
 }

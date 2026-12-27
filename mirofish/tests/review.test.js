@@ -82,6 +82,11 @@ test('RPC: configured feed, isolation, stale start, persisted feed and deletion'
   assert.ok(stale.message); assert.equal(stale.review.id, started.review.id)
   assert.equal((await rpc.state({ sessionID: 'sessionB' })).review, null)
   const saved = await complete.promise
+  const usage = await rpc.usage({})
+  assert.equal(usage.rows[0].output, answer.text.length)
+  assert.equal(usage.rows[0].calls, 1)
+  assert.ok(usage.rows[0].input > input.idea.length)
+  assert.ok(!JSON.stringify(usage).includes(input.idea))
   assert.equal(calls, 1)
   assert.equal(saved.engine, process.env.MIROFISH_BACKEND ? 'MiroFish / OASIS' : 'MiroFish / JS'); assert.equal(saved.stage, 'done')
   assert.deepEqual(saved.people.map(p => [p.id, p.reply, p.replies]), localFeed(parseBatch(answer.text, 0)).people.map(p => [p.id, p.reply, p.replies]))

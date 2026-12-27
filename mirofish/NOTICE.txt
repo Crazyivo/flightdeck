@@ -1,8 +1,9 @@
-MiroFish for OpenCode 1.1.0 — GNU AGPL version 3 only (see LICENSE).
-Source: https://github.com/Crazyivo/flightdeck/tree/v0.11.0/mirofish
+MiroFish for OpenCode 1.1.1 — GNU AGPL version 3 only (see LICENSE).
+Source: https://github.com/Crazyivo/flightdeck/tree/v0.12.0/mirofish
 FlightDeck changes, 2026-12-28: native JavaScript feed, optional external
-MiroFish/OASIS integration, packaging and tests. All plugin sources and the
-Python bridge are included in this directory. Provided without warranty.
+MiroFish/OASIS integration, in-memory usage counters, packaging and tests.
+All plugin sources and the Python bridge are included in this directory.
+Provided without warranty.
 
 The optional Python integration uses MiroFish by the MiroFish contributors:
 https://github.com/666ghj/MiroFish/tree/7657031ac01184afe2cb220f5ee3545573b5e843

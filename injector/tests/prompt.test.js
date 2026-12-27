@@ -18,6 +18,7 @@ test('rewrite uses a single stateless generation, preserving the selected model,
   assert.deepEqual(await rpc.improve({ text, model }, { signal }), { text: 'result' })
   assert.equal(calls.length, 1)
   const [body] = calls
+  assert.deepEqual((await rpc.usage()).rows, [{ model: { providerID: 'local', id: 'fixture' }, calls: 1, input: body.prompt.length, output: 6 }])
   assert.deepEqual(Object.keys(body).sort(), ['model', 'prompt'])
   assert.deepEqual(body.model, { providerID: 'local', id: 'fixture', variant: 'medium' })
   assert.deepEqual(JSON.parse(body.prompt.split('\n').at(-1)), { draft: text })

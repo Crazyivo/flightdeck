@@ -4,8 +4,11 @@ param([Parameter(Mandatory)][ValidateSet('Install','Uninstall')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $PSScriptRoot 'plugins'
 $names = 'accelerator','autopilot','swarm','mission-control','token-meter','cortex','injector','vector','mirofish'
-# Preserve the original marker so FlightDeck recognises v0.1.0 installs.
+# The new marker records every shipped hash for unattended updates.
 $marker = '.opencode-plugin-pack'
+$release = Get-Content -Raw -LiteralPath (Join-Path $source 'token-meter\versions.json') | ConvertFrom-Json
+$version = $release.version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid pack version' }
 $config = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $env:USERPROFILE '.config' }
 if ($config -notmatch '^[A-Za-z]:[\\/]') { throw 'Expected a local, absolute configuration path.' }
 $root = [IO.Path]::GetFullPath((Join-Path $config 'opencode\plugins'))
@@ -36,15 +39,29 @@ function File-Map($dir) {
 
 # Preflight the entire pack before touching the profile. Never adopt an existing install.
 $pending = @()
+$removal = @{}
+$verified = @{}
 foreach ($path in @($source, $config, (Join-Path $config 'opencode'), $root)) {
     if (Test-Path -LiteralPath $path) { Check-Path $path }
 }
+if (Test-Path -LiteralPath (Join-Path $config 'opencode\.flightdeck.lock')) { throw 'FlightDeck update pending. Wait for it to finish.' }
 foreach ($name in $names) {
     $src = Join-Path $source $name
     $dest = Join-Path $root $name
     $expected = File-Map $src
     $manifest = if ($name -in 'mission-control','token-meter') { 'plugin.toml' } else { 'gui\plugin.toml' }
     if (!$expected[$manifest] -or $expected.ContainsKey($marker)) { throw "Invalid package: $src" }
+    if ($Action -eq 'Install') {
+        $indexFiles = $release.files.$name
+        $count = $expected.Count
+        if ($name -eq 'token-meter') { $count-- }
+        if (!$indexFiles -or @($indexFiles.PSObject.Properties).Count -ne $count) { throw "Incomplete package: $name" }
+        foreach ($file in $expected.Keys) {
+            if ($name -eq 'token-meter' -and $file -eq 'versions.json') { continue }
+            if ($indexFiles.PSObject.Properties[$file].Value -ne $expected[$file]) { throw "Changed package file: $name\$file" }
+        }
+        $verified[$name] = $expected
+    }
     if (!(Test-Path -LiteralPath $dest)) {
         if ($Action -eq 'Install') { $pending += $name }
         continue
@@ -57,14 +74,25 @@ foreach ($name in $names) {
         continue
     }
     $installed = File-Map $dest
-    if (!$installed[$marker] -or $installed.Count -ne ($expected.Count + 1) -or
-        (Get-Content -Raw -LiteralPath (Join-Path $dest $marker)) -ne $expected[$manifest]) {
+    if (!$installed[$marker]) { throw "Existing or modified plugin left intact: $dest" }
+    $raw = Get-Content -Raw -LiteralPath (Join-Path $dest $marker)
+    if (!$raw.StartsWith('{')) { throw "Previous installation left intact: $dest" }
+    $index = $raw | ConvertFrom-Json
+    if ($index.id -ne $name -or $index.pack -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid installation left intact: $dest" }
+    if ($Action -eq 'Uninstall' -and [version]$index.pack -gt [version]$version) {
+        # The original uninstaller also works after a verified automatic upgrade.
+        $expected = @{}
+        foreach ($file in $installed.Keys) {
+            if ($file -ne $marker) { $expected[$file] = $index.files.PSObject.Properties[$file].Value }
+        }
+    } elseif ($index.pack -ne $version) { throw "Existing version left intact: $dest" }
+    if ($installed.Count -ne ($expected.Count + 1) -or @($index.files.PSObject.Properties).Count -ne $expected.Count) {
         throw "Existing or modified plugin left intact: $dest"
     }
     foreach ($file in $expected.Keys) {
-        if ($expected[$file] -ne $installed[$file]) { throw "Modified file left intact: $dest\$file" }
+        if ($expected[$file] -ne $installed[$file] -or $expected[$file] -ne $index.files.PSObject.Properties[$file].Value) { throw "Modified file left intact: $dest\$file" }
     }
-    if ($Action -eq 'Uninstall') { $pending += $name }
+    if ($Action -eq 'Uninstall') { $pending += $name; $removal[$name] = $expected }
 }
 
 if ($Action -eq 'Install' -and $pending.Count) {
@@ -75,15 +103,15 @@ if ($Action -eq 'Install' -and $pending.Count) {
         foreach ($name in $pending) {
             $dir = Join-Path $stage $name
             $src = Join-Path $source $name
-            $files = File-Map $src
+            $files = $verified[$name]
             foreach ($file in $files.Keys) {
                 $target = Join-Path $dir $file
                 [void][IO.Directory]::CreateDirectory((Split-Path $target))
                 [IO.File]::Copy((Join-Path $src $file), $target)
                 if ((Get-FileHash -LiteralPath $target).Hash -ne $files[$file]) { throw "Copy failed: $file" }
             }
-            $manifest = if ($files['gui\plugin.toml']) { 'gui\plugin.toml' } else { 'plugin.toml' }
-            [IO.File]::WriteAllText((Join-Path $dir $marker), $files[$manifest])
+            $index = @{ id = $name; pack = $version; files = $files } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText((Join-Path $dir $marker), $index)
         }
         foreach ($name in $pending) {
             [IO.Directory]::Move((Join-Path $stage $name), (Join-Path $root $name))
@@ -95,7 +123,7 @@ if ($Action -eq 'Install' -and $pending.Count) {
 } elseif ($Action -eq 'Uninstall') {
     foreach ($name in $pending) {
         $dir = Join-Path $root $name
-        $files = File-Map (Join-Path $source $name)
+        $files = $removal[$name]
         foreach ($file in $files.Keys) {
             $path = Join-Path $dir $file
             Check-Path $path

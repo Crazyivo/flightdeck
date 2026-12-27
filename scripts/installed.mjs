@@ -20,7 +20,7 @@ for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token
   assert.match(gui, /^contract = "1\.22"$/m)
   assert.match(gui, /^entry = "init\.ts"$/m)
   assert((await stat(path.join(path.dirname(manifest), 'init.ts'))).isFile())
-  if (['mission-control', 'token-meter'].includes(id)) {
+  if (id === 'mission-control') {
     assert.equal(entry.server, undefined)
     continue
   }
@@ -34,7 +34,7 @@ for (const id of ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token
 }
 assert.match(await readFile(path.join(root, 'vector', 'THIRD_PARTY.txt'), 'utf8'), /htmlparser2 /)
 assert.match(await readFile(path.join(root, 'mirofish', 'LICENSE'), 'utf8'), /GNU AFFERO GENERAL PUBLIC LICENSE/)
-console.log('PASS: OpenCode resolved nine GUI manifests and seven server plugins from the installed package')
+console.log('PASS: OpenCode resolved nine GUI manifests and eight server plugins from the installed package')
 const advisor = await import(pathToFileURL(path.join(root, 'accelerator', 'gui', 'advisor.ts')))
 await exercise(plugins, advisor)
 console.log('PASS: installed advisor checked real plugin state before and after enabling Swarm and Maximum')

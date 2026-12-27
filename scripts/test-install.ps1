@@ -14,7 +14,7 @@ $installer = Join-Path $pack 'Plugins.ps1'
 $env:USERPROFILE = Join-Path $temp 'Test User'
 $env:XDG_CONFIG_HOME = Join-Path $temp 'Test Config'
 $root = Join-Path $env:XDG_CONFIG_HOME 'opencode\plugins'
-$fileCount = 75
+$fileCount = 81
 function Expect-Conflict($action) {
     try { & $installer $action } catch {
         if ($_.Exception.Message -match 'left intact') { return }
@@ -34,13 +34,25 @@ function Assert-Package($folder, $count) {
         if ((Get-FileHash -LiteralPath $installed).Hash -ne $hash) { throw "Bad file: $rel" }
         if ($file.Name -eq 'plugin.toml') {
             $marker = Join-Path $root (($rel -split '\\')[0] + '\.opencode-plugin-pack')
-            if ([IO.File]::ReadAllText($marker) -ne $hash) { throw "Bad marker: $rel" }
+            $raw = [IO.File]::ReadAllText($marker)
+            if ($raw.StartsWith('{')) {
+                $index = $raw | ConvertFrom-Json
+                if ($index.pack -ne $version -or $index.files.PSObject.Properties[($rel -split '\\',2)[1]].Value -ne $hash) { throw "Bad index: $rel" }
+            } elseif ($raw -ne $hash) { throw "Bad marker: $rel" }
         }
     }
 }
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $temp)
+    $payload = Join-Path $pack 'plugins\mirofish\review.js'
+    $bytes = [IO.File]::ReadAllBytes($payload)
+    [IO.File]::AppendAllText($payload, 'incomplete')
+    try { & $installer Install; throw 'Unverified file accepted' } catch { if ($_.Exception.Message -notmatch 'Changed package file') { throw } }
+    [IO.File]::Delete($payload)
+    try { & $installer Install; throw 'Missing file accepted' } catch { if ($_.Exception.Message -notmatch 'Incomplete package') { throw } }
+    if (Test-Path -LiteralPath $root) { throw 'Profile changed before package verification' }
+    [IO.File]::WriteAllBytes($payload, $bytes)
     [void][IO.Directory]::CreateDirectory((Join-Path $root 'token-meter'))
     $conflict = Join-Path $root 'token-meter\init.ts'
     [IO.File]::WriteAllText($conflict, 'existing')
@@ -91,6 +103,7 @@ try {
             'ad7cb7482c5992d5571f05b5e7b18d2fe506816e60ee7f245685b0afe2cb6d6f' { $from = '0.8.1'; $count = 52 }
             'd42cf655f601eb6cff508fcfd68823381303983a728a689c74d3b556052dfbed' { $from = '0.9.0'; $count = 53 }
             '66f8bb4acaaf903dbb3a3ebcb219740d95c238932f8f07347c15aa2a3fe55b55' { $from = '0.10.0'; $count = 55 }
+            '5a2a90955ae930c6e60b3d04f1635fb7f35742566c40048f67f5bdbf05eb682f' { $from = '0.11.0'; $count = 75 }
             default { throw 'Unknown previous release archive' }
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)
@@ -102,13 +115,7 @@ try {
         [void][IO.Directory]::CreateDirectory($otherPlugin)
         [IO.File]::WriteAllText((Join-Path $otherPlugin 'server.js'), 'existing')
         & $oldInstaller Install
-        if ($from -eq '0.10.0') {
-            # All seven plugins match. This adds only the two new plugins.
-            & $installer Install
-            Assert-Package $pack $fileCount
-        } else {
-            Expect-Conflict Install
-        }
+        Expect-Conflict Install
         Assert-Package $old $count
         if ($count -lt 52 -and (Test-Path -LiteralPath (Join-Path $root 'injector'))) { throw 'Partial upgrade' }
         & $oldInstaller Uninstall
