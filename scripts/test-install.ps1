@@ -22,7 +22,7 @@ function Expect-Conflict($action) {
     }
     throw "Expected conflict during $action"
 }
-function Assert-Package($folder, $count) {
+function Assert-Package($folder, $count, $expectedVersion = $version) {
     $source = Join-Path $folder 'plugins'
     $contents = @(Get-ChildItem -LiteralPath $source -File -Recurse -Force)
     if ($contents.Count -ne $count) { throw 'Unexpected package contents' }
@@ -37,7 +37,7 @@ function Assert-Package($folder, $count) {
             $raw = [IO.File]::ReadAllText($marker)
             if ($raw.StartsWith('{')) {
                 $index = $raw | ConvertFrom-Json
-                if ($index.pack -ne $version -or $index.files.PSObject.Properties[($rel -split '\\',2)[1]].Value -ne $hash) { throw "Bad index: $rel" }
+                if ($index.pack -ne $expectedVersion -or $index.files.PSObject.Properties[($rel -split '\\',2)[1]].Value -ne $hash) { throw "Bad index: $rel" }
             } elseif ($raw -ne $hash) { throw "Bad marker: $rel" }
         }
     }
@@ -117,7 +117,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $otherPlugin 'server.js'), 'existing')
         & $oldInstaller Install
         Expect-Conflict Install
-        Assert-Package $old $count
+        Assert-Package $old $count $from
         if ($count -lt 52 -and (Test-Path -LiteralPath (Join-Path $root 'injector'))) { throw 'Partial upgrade' }
         & $oldInstaller Uninstall
         & $installer Install
@@ -126,7 +126,7 @@ try {
         if (Test-Path -LiteralPath (Join-Path $root 'cortex')) { throw 'Cortex still installed' }
         if (Test-Path -LiteralPath (Join-Path $root 'injector')) { throw 'Injector still installed' }
         & $oldInstaller Install
-        Assert-Package $old $count
+        Assert-Package $old $count $from
         & $oldInstaller Uninstall
         if ([IO.File]::ReadAllText($config) -ne '{"plugins":[]}' -or [IO.File]::ReadAllText((Join-Path $otherPlugin 'server.js')) -ne 'existing') { throw 'Profile changed' }
         Remove-Item -LiteralPath $otherPlugin -Recurse -Force
