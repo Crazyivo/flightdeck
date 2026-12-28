@@ -30,7 +30,7 @@ jobs:
           $env:TEMP = $env:TMP = $env:RUNNER_TEMP
           .\scripts\release.ps1
           .\scripts\test-update.ps1
-          foreach ($release in '0.3.1','0.4.0','0.4.1','0.5.0','0.5.1','0.5.2','0.6.0','0.6.1','0.8.0','0.11.0') {
+          foreach ($release in '0.3.1','0.4.0','0.4.1','0.5.0','0.5.1','0.5.2','0.6.0','0.6.1','0.8.0','0.11.0','0.12.0') {
             $file = "flightdeck-$release-windows.zip"
             $previous = Join-Path $env:RUNNER_TEMP $file
             Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Crazyivo/flightdeck/releases/download/v$release/$file" -OutFile $previous

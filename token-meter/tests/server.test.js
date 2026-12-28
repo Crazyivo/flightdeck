@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import meter from '../server.js'
 import { compare, newer, release, verify } from '../updates.js'
 
-test('model catalog sends only single-tier numeric prices and model identifiers', async () => {
+test('model catalog sends only valid numeric prices and model identifiers', async () => {
   let handler
   const cost = { input: 2, output: 8, cache: { read: 1, write: 4 } }
   const data = [[cost], [], [cost, cost], [{ ...cost, tier: { type: 'context', size: 64000 } }], [{ ...cost, input: -1 }]]

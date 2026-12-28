@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const repo = 'Crazyivo/flightdeck', current = '0.12.0'
+const repo = 'Crazyivo/flightdeck', current = '0.12.1'
 const ids = ['accelerator', 'autopilot', 'swarm', 'mission-control', 'token-meter', 'cortex', 'injector', 'vector', 'mirofish']
 const semver = /^(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})$/
 const valid = v => typeof v === 'string' && semver.test(v)

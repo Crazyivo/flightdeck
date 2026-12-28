@@ -32,14 +32,19 @@ const scene = `
     const api = { Connected:ctx.CreateSignal(), OnEvent:()=>ctx.CreateSignal(), IsLocal:()=>true, IsLive:()=>true, EncodeUri:x=>x,
       Resource:resource, RequestAsync:async (method,path)=>resource(path),
       async RpcAsync(id,op) {
-        const output = op === "prices" ? {rows:[{model,rate:{input:2,output:10,read:.2,write:2}}]} :
+        const output = op === "prices" ? {rows:[{model,rate:{input:2,output:10,read:.2,write:2,source:"openai",
+          tiers:[{over:272000,input:4,output:15,read:.4,write:4}]}}]} :
           op === "schedule" ? {queued:true} : op === "updates" ? {current:"0.12.0",version:"0.12.1",supported:true,available:true,safe:true,
             rows:["accelerator","autopilot","swarm","mission-control","token-meter","cortex","injector","vector","mirofish"].map((id,i)=>({id,managed:i!==8,version:"1.0.0",latest:"1.0.1",outdated:i===4||i===8}))} :
           {rows:[{model,calls:4,input:25861,output:9000}]}
         return {ok:true,json:{output}}
       }
     }
-    setup({GetService:name=>name==="Sessions"?sessions:name==="Server"?api:ctx.GetService(name),CreateEditor:()=>ctx.CreateEditor(),
+    // The scene host can expose privileged services that installed plugins cannot access.
+    setup({GetService(name) {
+      if (name === "Windows") throw Error("Token Meter must render without the windows capability")
+      return name === "Sessions" ? sessions : name === "Server" ? api : ctx.GetService(name)
+    },CreateEditor:()=>ctx.CreateEditor(),
       CreateSignal:()=>ctx.CreateSignal(),AddPopover:p=>ctx.AddPopover(p),AddSlot:s=>ctx.AddSlot(s)})
   })`
 
@@ -57,11 +62,12 @@ test('Desktop: opening statistics, period and price controls, narrow layout and 
     HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir, XDG_CONFIG_HOME: dir, RUNE_DIRS_ROOT: dir }
   const views = [['overview', 'dark'], ['history', 'light', '380x700', 'currency'], ['models', 'dark', '1340x790', 'price-0'],
     ['agents','light'], ['projects','dark','1340x790','time'], ['settings','light','380x700','field-cost'], ['prices','light','1340x790','save'],
+    ['prices','dark','380x700'],
     ['updates','dark','1340x790','install'], ['updates','light','1340x790','auto','queued'], ['projects','light','1340x790','time','measured']]
   for (const [name, theme, size = '1340x860', key, state] of views) {
     const events = [{ t:.6, type:'tap', key:'token-meter-summary' }]
     if (name !== 'overview') events.push({ t:1.1, type:'tap', key:'meter-' + name })
-    if (state || ['prices', 'history', 'settings'].includes(name)) events.push({ t:1.6, type:'tap', key:'meter-' + key })
+    if (state || key && ['prices', 'history', 'settings'].includes(name)) events.push({ t:1.6, type:'tap', key:'meter-' + key })
     await writeFile(join(dir, 'click.json'), JSON.stringify({events}))
     const { stderr } = await promisify(execFile)(desktop, ['--scene', 'session', '--plugin-dir', plugin, '--size', size,
       '--theme', theme, '--scale', '1', '--frames', '145', '--snap', 'meter.png', '--tree', 'tree.json', '--script', 'click.json'],
@@ -69,6 +75,10 @@ test('Desktop: opening statistics, period and price controls, narrow layout and 
     if (process.env.METER_TEST_SHOTS) await copyFile(join(dir,'meter.png'), join(process.env.METER_TEST_SHOTS, 'meter-' + (state ?? name) + '.png'))
     const { elements } = JSON.parse(await readFile(join(dir, 'tree.json'), 'utf8'))
     const keys = elements.map(e=>e.key).filter(k=>k?.includes('meter'))
+    if (name === 'prices' && !key) {
+      assert.match(JSON.stringify(elements), /Models\.dev/)
+      assert.ok(keys.includes('meter-rate-3'))
+    }
     for (const id of ['body-' + name, state === 'measured' ? null : key].filter(Boolean)) assert.ok(keys.includes('meter-' + id), JSON.stringify({id,keys,stderr:stderr.slice(-1200)}))
     if (state === 'queued') assert.ok(!keys.includes('meter-install'), 'install action remained after enabling automatic updates')
     if (state === 'measured') assert.ok(!keys.includes('meter-time'), 'project time did not load')

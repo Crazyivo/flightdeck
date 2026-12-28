@@ -27,6 +27,7 @@ export function setup(ctx: WindowContext) {
   const anchor = "token-meter-summary"
   const panelWidth = 448
   let narrowWidth = 360
+  let viewportHeight = 800
   let routed = Sessions.Routed()
   let stream: Stream | undefined
   let currentStep: { id: string; start: number; wait?: number } | undefined
@@ -220,6 +221,17 @@ export function setup(ctx: WindowContext) {
       const width = props.width ?? 600
       narrowWidth = Math.max(320, Math.min(panelWidth, width - 20))
       return summary(view, Sessions.Routed(), width < 470, true)
+    },
+  })
+  // Popovers have no size props. The overlay receives the viewport without requiring window management access.
+  ctx.AddSlot({
+    id: "viewport", at: "window.overlay",
+    render(_view, { height }) {
+      if (height && height !== viewportHeight) {
+        viewportHeight = height
+        if (Popover.IsOpen("details")) task.defer(() => panel.Fire())
+      }
+      return null
     },
   })
 
@@ -456,7 +468,7 @@ export function setup(ctx: WindowContext) {
           ]),
           ui.text(`Задача: ${grouped(pilot.used - pilot.team)} в чате  ·  ${grouped(pilot.team)} в Swarm`, { color: colors.secondary, w: "full", size: 12, wrap: true }),
         ]),
-        ui.col({ key: "meter-body-" + tab, w: "full", maxH: Math.max(130, Math.min(478, (ctx.GetService("Windows").ParentBounds()?.height ?? 800) - 215) - (pilot ? 52 : 0)), scrollY: true }, [body]),
+        ui.col({ key: "meter-body-" + tab, w: "full", maxH: Math.max(130, Math.min(478, viewportHeight - 215) - (pilot ? 52 : 0)), scrollY: true }, [body]),
       ])
     },
   })

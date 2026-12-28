@@ -22,7 +22,7 @@ $files = @{
     'autopilot' = 'package.json','run.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/budget.ts','gui/view.ts'
     'swarm' = 'package.json','team.js','adaptive.js','intelligence.js','checkpoint.js','server.js','gui/init.ts','gui/plugin.toml','gui/tsconfig.json','gui/map.ts','gui/panel.ts','gui/state.ts'
     'mission-control' = 'init.ts','plugin.toml','sessions.ts','tsconfig.json','view.ts'
-    'token-meter' = 'init.ts','plugin.toml','metrics.ts','panels.ts','preferences.ts','package.json','server.js','updates.js','update.ps1','versions.json'
+    'token-meter' = 'init.ts','plugin.toml','metrics.ts','panels.ts','preferences.ts','package.json','server.js','pricing.js','updates.js','update.ps1','versions.json'
 }
 try {
     [void][IO.Directory]::CreateDirectory($out)

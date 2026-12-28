@@ -14,7 +14,7 @@ $installer = Join-Path $pack 'Plugins.ps1'
 $env:USERPROFILE = Join-Path $temp 'Test User'
 $env:XDG_CONFIG_HOME = Join-Path $temp 'Test Config'
 $root = Join-Path $env:XDG_CONFIG_HOME 'opencode\plugins'
-$fileCount = 81
+$fileCount = 82
 function Expect-Conflict($action) {
     try { & $installer $action } catch {
         if ($_.Exception.Message -match 'left intact') { return }
@@ -104,6 +104,7 @@ try {
             'd42cf655f601eb6cff508fcfd68823381303983a728a689c74d3b556052dfbed' { $from = '0.9.0'; $count = 53 }
             '66f8bb4acaaf903dbb3a3ebcb219740d95c238932f8f07347c15aa2a3fe55b55' { $from = '0.10.0'; $count = 55 }
             '5a2a90955ae930c6e60b3d04f1635fb7f35742566c40048f67f5bdbf05eb682f' { $from = '0.11.0'; $count = 75 }
+            'd3d5bac07976b4f06a2ba6ec0bd5df118c25ab126941cb48a93e1e4b84763183' { $from = '0.12.0'; $count = 81 }
             default { throw 'Unknown previous release archive' }
         }
         [IO.Compression.ZipFile]::ExtractToDirectory($previous, $temp)

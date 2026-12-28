@@ -32,7 +32,7 @@ function window(t, saved = {}) {
       async RpcAsync(id, op, input, options) {
         assert.equal(id, 'token-meter'); assert.deepEqual(input, {}); assert.equal(options.directory, session.directory)
         h.ops.push(op)
-        const output = op === 'updates' ? await h.update : op === 'prices' ? { rows: [{ model, rate }] } : { queued: true }
+        const output = op === 'updates' ? await h.update : op === 'prices' ? await (h.response ?? { rows: [{ model, rate }] }) : { queued: true }
         return { ok: !h.failed, json: { output: structuredClone(output) } }
       } },
   }
@@ -66,6 +66,40 @@ test('indicators and per-server rates restore from plain stored values; reset re
   assert.deepEqual(reopened.prefs.prices('local')[key], rate)
   for (const name of ['wait', 'cache', 'tokens', 'timer', 'context']) reopened.toggle('field-' + name, false)
   assert.ok(reopened.control('field-cost').disabled)
+})
+
+test('a late catalog fills the open form, preserves edits and restores live pricing after reset', async t => {
+  const h = window(t), gate = Promise.withResolvers()
+  const reference = { ...rate, source: 'openai', tiers: [{ ...rate, over: 123, input: 2 }] }
+  h.response = gate.promise
+  h.prefs.load(); h.prefs.edit(h.session)
+  assert.equal(h.editors[0].Text(), '')
+  gate.resolve({ rows: [{ model, rate: reference }] }); await tick()
+  assert.deepEqual(h.editors.map(e => e.Text()), ['1', '4', '0.25', '1'])
+  assert.ok(h.prefs.tariff({ Handler: f => f }, h.session).some(x => x.text === 'Models.dev'))
+  h.editors[0].SetText('9,5')
+  const newer = { ...reference, input: 7 }
+  h.response = { rows: [{ model, rate: newer }] }
+  h.prefs.load(false); await tick()
+  assert.equal(h.editors[0].Text(), '9,5')
+  h.control('save').onPress()
+  assert.deepEqual(h.prefs.prices('local')[key], { ...rate, input: 9.5 })
+  h.now += 86400000; h.timer.run(); await tick()
+  assert.equal(h.editors[0].Text(), '9.5')
+  assert.equal(h.ops.filter(op => op === 'prices').length, 3)
+  h.control('clear').onPress()
+  assert.deepEqual(h.prefs.prices('local')[key], newer)
+  assert.equal(h.editors[0].Text(), '7')
+})
+
+test('old server prices never fill the form for a new server', async t => {
+  const h = window(t), gate = Promise.withResolvers()
+  h.response = gate.promise; h.prefs.load()
+  h.session = { ...session, serverId: 'remote' }; h.response = { rows: [] }
+  h.prefs.load(); h.prefs.edit(h.session)
+  gate.resolve({ rows: [{ model, rate }] }); await tick()
+  assert.equal(h.prefs.prices('remote')[key], undefined)
+  assert.equal(h.editors[0].Text(), '')
 })
 
 test('notify once per release, respect the 12-hour interval, never install by default', async t => {

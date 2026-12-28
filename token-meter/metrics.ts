@@ -20,7 +20,8 @@ export type Model = { id: string; providerID: string; variant?: string }
 export type Usage = { model?: Model; cost?: number; tokens?: Tokens; time?: { busy?: number; idle?: number } }
 export type ModelUsage = Usage & { model: Model; steps: number }
 export type Stats = Usage & { models?: ModelUsage[]; sessions?: number; subagents?: number; prompts?: number; steps?: number; activity?: { date: string; steps: number }[] }
-export type Tariff = { input: number; output: number; read: number; write: number }
+type Rates = { input: number; output: number; read: number; write: number; reasoning?: number; cacheFallback?: boolean }
+export type Tariff = Rates & { source?: string; tiers?: (Rates & { over: number })[] }
 export type Prices = Record<string, Tariff>
 export type Amount = { usd: number; unknown: number; known: number; saved: number; savingsKnown: boolean; estimated?: boolean }
 export type Rate = { value: number; estimated: boolean }
@@ -47,15 +48,20 @@ export function addAmount(a: Amount, b: Amount) {
 
 // The server also returns 0 for unpriced models. Only an explicit tariff
 // (including a deliberate zero) or a positive receipt establishes a price.
-export function charge(item: Pick<Usage, "model" | "cost" | "tokens">, prices: Prices): Amount {
-  const bill = emptyAmount(), t = item.tokens, rate = item.model && prices[modelKey(item.model)]
+export function charge(item: Pick<Usage, "model" | "cost" | "tokens">, prices: Prices, singleStep = false): Amount {
+  const bill = emptyAmount(), t = item.tokens, base = item.model && prices[modelKey(item.model)]
   const receipt = item.cost != null && item.cost > 0 && Number.isFinite(item.cost) ? item.cost : 0
-  if (t && rate && total(t) > 0) {
+  if (t && base && total(t) > 0) {
     const read = t.cache?.read ?? 0, write = t.cache?.write ?? 0
+    // A cumulative token count is not the prompt size of one request.
+    const context = (t.input ?? 0) + read + write
+    let rate: Rates = base
+    if (singleStep && base.tiers) for (const tier of base.tiers) if (context > tier.over) rate = tier
     bill.saved = (read * (rate.input - rate.read) + write * (rate.input - rate.write)) / 1e6
     bill.savingsKnown = true
     bill.estimated = !receipt
-    bill.usd = receipt || ((t.input ?? 0) * rate.input + ((t.output ?? 0) + (t.reasoning ?? 0)) * rate.output + read * rate.read + write * rate.write) / 1e6
+    bill.usd = receipt || ((t.input ?? 0) * rate.input + (t.output ?? 0) * rate.output +
+      (t.reasoning ?? 0) * (rate.reasoning ?? rate.output) + read * rate.read + write * rate.write) / 1e6
     bill.known = 1
   } else if (receipt) {
     bill.usd = receipt; bill.known = 1
@@ -68,7 +74,7 @@ export function expenses(stats: Stats | undefined, prices: Prices) {
   const amount = emptyAmount()
   let accounted = 0, receipts = 0
   for (const model of stats.models) {
-    const line = charge(model, prices)
+    const line = charge(model, prices, model.steps === 1)
     addAmount(amount, line)
     if (!line.estimated) receipts += line.usd
     if (model.tokens) accounted += total(model.tokens)
@@ -342,7 +348,7 @@ export function chatCharge(chat: Usage, prices: Prices, entries?: Entry[]) {
   let accounted = 0
   for (const entry of entries) {
     if (entry.type !== "assistant" && entry.type !== "compaction") continue
-    addAmount(amount, charge(entry, prices))
+    addAmount(amount, charge(entry, prices, true))
     if (entry.tokens) accounted += total(entry.tokens)
   }
   // Cumulative usage can include auxiliary generations with no model breakdown.
@@ -361,7 +367,7 @@ export function taskRows(messages: Entry[], prices: Prices, more: boolean) {
     const row: Group = { name: user ? `Задача · ${rows.length + 1} с конца` : "Начало задачи за пределами выборки",
       id: first.id, detail: `Шагов: ${steps.length}`, ms: Math.max(0, (end.completed ?? end.streamed ?? end.created) - first.time.created),
       bill: emptyAmount(), tokens: 0, count: steps.length }
-    for (const step of steps) { addAmount(row.bill, charge(step, prices)); if (step.tokens) row.tokens += total(step.tokens) }
+    for (const step of steps) { addAmount(row.bill, charge(step, prices, true)); if (step.tokens) row.tokens += total(step.tokens) }
     if (!user && more) row.bill.unknown++
     rows.push(row); steps = []
   }
@@ -376,7 +382,7 @@ export function taskRows(messages: Entry[], prices: Prices, more: boolean) {
 export function taskCharge(steps: Step[], since: number | undefined, prices: Prices, more: boolean) {
   const bill = emptyAmount()
   if (since == null) return bill
-  for (const step of steps) if (step.time.created >= since) addAmount(bill, charge(step, prices))
+  for (const step of steps) if (step.time.created >= since) addAmount(bill, charge(step, prices, true))
   if (more && steps.length && steps[steps.length - 1].time.created >= since) bill.unknown++
   return bill
 }

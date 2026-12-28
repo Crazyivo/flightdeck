@@ -1,5 +1,5 @@
 import ui from "@opencode/ui"
-import { addAmount, charge, emptyAmount, modelKey, money, parseTariff, rateKeys, short } from "./metrics"
+import { addAmount, charge, emptyAmount, grouped, modelKey, money, parseTariff, rateKeys, short } from "./metrics"
 import type { Model, Prices, Tariff } from "./metrics"
 import { note, pair, palette } from "./panels"
 
@@ -28,6 +28,7 @@ export function preferences(ctx: WindowContext, redraw: () => void, open: () => 
   notify.Changed.Connect(redraw)
   auto.Changed.Connect(redraw)
   let catalog: Prices = {}, target: Model | undefined, serverId = "", generation = 0, priceStatus = ""
+  let initial: string[] = [], loading = false, loadedAt = 0
   let updates: Update | undefined, checking = false, error = "", updating = false
   let extras: { name: string; data?: Extra }[] = [], request = 0
   const prices = (id: string) => ({ ...(id === serverId ? catalog : {}), ...manual.Get()["server:" + id] })
@@ -41,15 +42,22 @@ export function preferences(ctx: WindowContext, redraw: () => void, open: () => 
     const s = sessions.Routed(), version = ++generation
     const next = s?.serverId ?? ""
     if (reset || serverId !== next) { catalog = {}; serverId = next; extras = []; request++; target = undefined }
+    loading = false
     if (!s || !server.IsLive()) return
+    loading = true
     task.spawn(async () => {
       try {
         const { rows } = await rpc<{ rows: { model: Model; rate: Tariff }[] }>(s, "token-meter", "prices")
         if (version !== generation) return
-        catalog = {}
-        for (const r of rows) catalog[modelKey(r.model)] = r.rate
-        redraw()
+        const next: Prices = {}
+        for (const r of rows) next[modelKey(r.model)] = r.rate
+        catalog = next
+        loadedAt = system.Now()
+        // A slow reply may arrive after the form has opened or been edited.
+        if (target && !manual.Get()["server:" + serverId]?.[modelKey(target)] &&
+          editors.every((e, i) => e.Text() === initial[i])) fill(catalog[modelKey(target)])
       } catch { /* Manual rates and server receipts still work independently. */ }
+      finally { if (version === generation) { loading = false; redraw() } }
     })
   }
   function loadExtras(s: Session) {
@@ -77,11 +85,14 @@ export function preferences(ctx: WindowContext, redraw: () => void, open: () => 
       note(c, "Injector и MiroFish: с загрузки плагина в этой папке, примерно 3 символа на токен. Отдельно от чатов."),
     ])
   }
+  function fill(rate?: Tariff) {
+    initial = rateKeys.map(k => rate ? String(rate[k]) : "")
+    editors.forEach((e, i) => { if (e.Text() !== initial[i]) e.SetText(initial[i]) })
+  }
   function edit(s: Session, model?: Model) {
     target = model ?? (s.modelId && s.providerId ? { providerID: s.providerId, id: s.modelId } : undefined)
     priceStatus = ""
-    const rate = target && prices(s.serverId)[modelKey(target)]
-    editors.forEach((e, i) => e.SetText(rate ? String(rate[rateKeys[i]]) : ""))
+    fill(target && prices(s.serverId)[modelKey(target)])
   }
   function tariff(view: View, session: Session) {
     const c = palette(view.dark), model = target
@@ -98,15 +109,22 @@ export function preferences(ctx: WindowContext, redraw: () => void, open: () => 
       redraw()
     }
     const name = model.providerID + " / " + model.id
+    const rate: Tariff | undefined = configured ?? catalog[key]
+    const source = configured ? "Вручную" : rate?.source ? "Models.dev" : rate ? "OpenCode" : loading ? "Загрузка…" : "Нет тарифа"
     return ui.col({ w: "full", gap: 11 }, [
       ui.text(name, { size: 14, weight: "semibold", color: c.ink, w: "full", wrap: true }),
-      pair(c, "USD за 1 млн токенов", configured ? "Вручную" : catalog[key] ? "OpenCode" : "Нет тарифа"),
-      ...editors.map((editor, i) => ui.row(row, [ui.text(rates[i], { size: 12, color: c.body, minW: 0, grow: 1, wrap: true }),
+      pair(c, "USD за 1 млн токенов", source),
+      rate?.source && note(c, `Оценка по тарифу ${rate.source}. У твоего провайдера цена может отличаться.`),
+      ...editors.map((editor, i) => ui.row(row, [ui.text(i === 1 && rate?.reasoning != null ? "Вывод" : rates[i], { size: 12, color: c.body, minW: 0, grow: 1, wrap: true }),
         ui.field({ key: "meter-rate-" + i, editor, w: 116, label: rates[i], placeholder: "0,00…" })])),
+      rate?.reasoning != null && pair(c, "Рассуждения", String(rate.reasoning)),
       ui.row(row, [ui.button({ key: "meter-clear", text: "Сбросить", size: "small", variant: "ghost", disabled: !configured, onPress: view.Handler(() => save(true)) }),
         ui.button({ key: "meter-save", text: "Сохранить", size: "small", onPress: view.Handler(() => save(false)) })]),
       priceStatus ? note(c, priceStatus) : null,
-      note(c, "Цена действует для этой модели у выбранного провайдера на этом сервере. Положительная стоимость от OpenCode имеет приоритет. Для чатов с разными моделями оценка по текущей модели может отличаться от счёта."),
+      ...(rate?.tiers ?? []).map(t => note(c, `Свыше ${grouped(t.over)} токенов за шаг: ввод $${t.input}, вывод $${t.output}, кэш $${t.read} / $${t.write}${t.reasoning != null ? `, рассуждения $${t.reasoning}` : ""}.`)),
+      rate?.tiers && note(c, "Для сумм без разбивки по шагам и для ручных цен действует единый тариф."),
+      (rate?.cacheFallback || rate?.tiers?.some(t => t.cacheFallback)) && note(c, "Если цена кэша не указана, используется цена ввода."),
+      note(c, "Положительная стоимость от OpenCode имеет приоритет. Ручные цены действуют для этой модели и провайдера на выбранном сервере. Сброс возвращает автоматический тариф."),
     ])
   }
   function schedule() {
@@ -151,7 +169,11 @@ export function preferences(ctx: WindowContext, redraw: () => void, open: () => 
       finally { checking = false; redraw() }
     })
   }
-  function background() { check(); task.delay(3600, background) }
+  function background() {
+    check()
+    if (!loading && serverId && system.Now() - loadedAt >= 86400000) load(false)
+    task.delay(3600, background)
+  }
   task.delay(8, background)
   function settings(view: View, updateTab: boolean) {
     const c = palette(view.dark), local = server.IsLive() && server.IsLocal() && sessions.Routed()?.serverId === "local"

@@ -1,6 +1,6 @@
 # FlightDeck for OpenCode
 
-**Девять плагинов для OpenCode Desktop на Windows** с интерфейсом на русском языке. FlightDeck 0.12.0 устанавливается из одного ZIP. В настройках OpenCode можно включить только те плагины, которые вам нужны.
+**Девять плагинов для OpenCode Desktop на Windows** с интерфейсом на русском языке. FlightDeck 0.12.1 устанавливается из одного ZIP. В настройках OpenCode можно включить только те плагины, которые вам нужны.
 
 **[Скачать ZIP для Windows и SHA-256](https://github.com/Crazyivo/flightdeck/releases/latest)** · [Все выпуски](https://github.com/Crazyivo/flightdeck/releases) · [English quick start](#english-quick-start) · [Creators](#creators)
 
@@ -22,7 +22,7 @@
 **Контроль работы и расходов**
 
 - **[Mission Control](#mission-control--012)** показывает, какие чаты и агенты работают, а какие ждут вашего ответа. Из панели можно перейти к ним или остановить задачу.
-- **[Token Meter](#token-meter--130)** показывает расход токенов и денег по моделям, агентам и проектам, скорость ответов и использование кэша. Здесь же настраиваются [уведомления и автообновление FlightDeck](#обновление-и-удаление).
+- **[Token Meter](#token-meter--131)** подставляет тарифы, показывает расход токенов и денег по моделям, агентам и проектам, скорость ответов и использование кэша. Здесь же настраиваются [уведомления и автообновление FlightDeck](#обновление-и-удаление).
 
 **Попробуйте в чате:** «Включи Swarm и проверь проект» включает Swarm и режим Maximum. Команда `/vector` открывает поиск. Сообщение «Проверь в MiroFish: прокат инструментов для соседей» запускает обсуждение идеи.
 
@@ -183,7 +183,7 @@ Swarm отклоняет повторное задание на чтение с 
 
 Откройте **Mission Control** в боковой панели, чтобы найти активный чат или исполнителя, увидеть ожидание ответа и расход, перейти в сессию или остановить работу с подтверждением. Перед остановкой проверьте выбранный сервер и чат.
 
-### Token Meter · 1.3.0
+### Token Meter · 1.3.1
 
 Нажмите на статистику вверху чата. В разделе **Строка** выберите, что показывать: скорость, время до первого токена, кэш, токены, стоимость, таймер задачи и заполненность контекста. В узком окне часть показателей доступна в **Сводке**.
 
@@ -195,7 +195,11 @@ Swarm отклоняет повторное задание на чтение с 
 - **Агенты** показывает команду текущего чата, расходы по ролям, дорогие чаты с исполнителями и задачи текущего чата. Роль определяется по текущему агенту сессии и принадлежности к Swarm. В **Задачах чата** границы проходят по сообщениям пользователя. Для длинной задачи нажимайте **Загрузить ещё**; стрелка открывает сообщение. Injector и MiroFish показываются отдельно за время работы серверного плагина в этой папке. Их расход оценивается по длине запроса и ответа: примерно три символа на токен.
 - **Проекты** группирует чаты по папкам. Сначала видны последние задачи. **Уточнить время и запросы на странице** загружает отметки времени из истории, объединяет параллельные интервалы и считает пользовательские запросы в основных чатах. В разделах «Проекты» и «Агенты» ранние сессии загружаются по 250 за нажатие.
 
-**Тарифы.** Положительная стоимость от OpenCode имеет приоритет. Если её нет, используется простой тариф из каталога моделей или заданный вами тариф в USD за миллион токенов. Нажмите карандаш у нужной модели и заполните ввод, вывод с рассуждениями, чтение и запись кэша. Ручные цены действуют на выбранном сервере для этой пары провайдера и модели и пересчитывают прошлые оценки. `≈` означает оценку, `от` — известную часть расходов, `—` — отсутствие данных. Для бесплатной модели явно укажите нули.
+**Тарифы.** Положительная стоимость от OpenCode имеет приоритет. Для оценки Token Meter сначала берёт ваши ручные цены, затем тариф провайдера из OpenCode. Если тариф отсутствует, плагин ищет модель в [Models.dev](https://models.dev/). В разделе «Тарифы» видны источник и цены в USD за миллион токенов. У посредников и подписок фактическая сумма может отличаться от публичного тарифа. `≈` означает оценку, `от` — известную часть расходов, `—` — отсутствие данных.
+
+Для отдельных шагов плагин учитывает пороги длинного контекста по входным токенам с кэшем. Для итогов без разбивки по шагам используется базовая цена. Если в Models.dev нет ставки чтения или записи кэша, для неё применяется цена ввода. Нажмите карандаш у модели, чтобы задать единый тариф для неё на выбранном сервере и у выбранного провайдера. «Сбросить» возвращает автоматические цены. Изменение тарифа пересчитывает прошлые оценки.
+
+Плагин проверяет локальный кэш OpenCode и при необходимости загружает [публичный каталог целиком](https://models.dev/api.json). Список моделей, ключи и сообщения остаются на сервере OpenCode. Цены обновляются примерно раз в сутки. При недоступности сети используются последние доступные тарифы. `OPENCODE_DISABLE_MODELS_FETCH=1` отключает загрузку каталога из сети.
 
 Счётчик сессии OpenCode может отличаться от суммы шагов модели в общей статистике. Для чата с несколькими моделями начальная оценка использует выбранную модель. После загрузки всей истории задач «Сводка» уточняет оценку по моделям каждого шага. Расходы проекта берутся из статистики OpenCode, если папке однозначно соответствует весь проект, иначе суммируются счётчики сессий.
 
@@ -212,6 +216,8 @@ Swarm отклоняет повторное задание на чтение с 
 - Подписки и ключи в комплект не входят. Запросы и контекст обрабатывает выбранный вами провайдер. Не передавайте агентам секреты и проверяйте запросы разрешений.
 
 ## Обновление и удаление
+
+**Если в 0.12.0 панель Token Meter показывает ошибку `Windows`**, закройте Desktop и CLI после завершения задач. Запустите `Uninstall.bat` из папки 0.12.0, затем `Install.bat` из нового архива. В 0.12.1 панель открывается без разрешения `windows`.
 
 **Первый переход с версий до 0.12.0.** Дождитесь завершения задач, включая Swarm, и закройте Desktop и CLI. Запустите `Uninstall.bat` из папки установленной версии, затем `Install.bat` из нового архива. Проверьте разрешения в OpenCode. Установщик сохраняет настройки, историю чатов и данные Cortex. Учтите [изменения формата памяти](#cortex--030) перед обновлением.
 
@@ -273,7 +279,7 @@ With **Accelerator 0.6.0** and **Swarm 2.2.0** active, send “Use Swarm” or �
 
 Swarm assigns individual roles, methods and available reasoning variants, shares findings, supports independent proposals and cross-checks, and can retry transient failures twice. It waits for the previous session to stop, keeps files assigned and requires a fresh read before editing existing files. Manual stops cancel retries. Checkpoints contain board data and outstanding work in OpenCode plugin storage. After a restart, Resume starts a new request with a new AutoPilot budget. Only numerical strategy statistics are shared across chats for the same directory and model variant.
 
-**Token Meter 1.3.0** tracks costs, speed, latency, cache use, models, agents and projects. Set missing per-million-token rates under **Тарифы**. Estimates use `≈`, partial totals use `от`, and unknown prices use `—`. After installing 0.12.0 or later via `Install.bat`, **Обновления** checks GitHub Releases every 12 hours by default. Automatic installation is opt-in. The Windows helper checks the archive and waits up to 24 hours for Desktop and CLI to exit. It skips standalone copies and aborts if managed files changed. To upgrade from an earlier version, exit OpenCode, run the old `Uninstall.bat`, then the new `Install.bat`.
+**Token Meter 1.3.1** tracks costs, speed, latency, cache use, models, agents and projects. **Тарифы** fills missing rates from [Models.dev](https://models.dev/) and supports manual overrides. Public rates may differ from your bill. Estimates use `≈`, partial totals use `от`, and unknown prices use `—`. After installing 0.12.0 or later via `Install.bat`, **Обновления** checks GitHub Releases every 12 hours by default. Automatic installation is opt-in. The Windows helper checks the archive and waits up to 24 hours for Desktop and CLI to exit. It skips standalone copies and aborts if managed files changed. If 0.12.0 shows a `windows` capability error, exit OpenCode, run the old `Uninstall.bat`, then the new `Install.bat`.
 
 ## Creators
 

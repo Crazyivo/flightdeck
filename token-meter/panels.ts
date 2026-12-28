@@ -166,7 +166,7 @@ export function overview(view: View, server: ServerService, session: Session, ch
     return ui.col({ w: "full", gap: 9 }, [
       speedChart(c, chat, steps, compact),
       ui.col({ w: "full", gap: 6, px: 6 }, [
-        pair(c, "Последний шаг · задача", `${last ? money(charge(last, chat.prices)) : "—"}  ·  ${money(task)}`, "«От» — известная часть суммы. Для длинной задачи открой «Агенты → Задачи чата» и загрузи предыдущие шаги."),
+        pair(c, "Последний шаг · задача", `${last ? money(charge(last, chat.prices, true)) : "—"}  ·  ${money(task)}`, "«От» — известная часть суммы. Для длинной задачи открой «Агенты → Задачи чата» и загрузи предыдущие шаги."),
         pair(c, "Чат · все чаты", `${money(chat.bill)}  ·  ${money(allBill)}`, "Счётчик чата может включать дополнительные расходы. После загрузки всех задач оценка уточняется по моделям. Все чаты — по шагам из статистики OpenCode."),
         pair(c, cache < 0 ? "Доплата за кэш · контекст" : "Экономия кэша · контекст", `${chat.bill.savingsKnown ? "≈" + dollars(Math.abs(cache)) : "—"}  ·  ${chat.context}`),
       ]),
@@ -270,7 +270,7 @@ export function models(view: View, rank: Ranking, page: number, move: (page: num
   const rows = (stats?.models ?? []).map(item => {
     const m = item.model
     const sample = rank.rows.find(r => r.model === m.id && r.provider === m.providerID && r.variant === (m.variant ?? ""))
-    return { item, sample, speed: sample ? modelSpeed(sample) : 0, bill: charge(item, prices) }
+    return { item, sample, speed: sample ? modelSpeed(sample) : 0, bill: charge(item, prices, item.steps === 1) }
   })
   // Failed requests can be absent from OpenCode's billable model totals.
   for (const sample of rank.rows) if (!rows.some(row => row.sample === sample)) {

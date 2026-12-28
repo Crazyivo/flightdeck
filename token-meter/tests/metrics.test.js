@@ -73,6 +73,21 @@ test('tariffs: actual receipts, explicit free use, unpriced steps, reasoning and
   assert.equal(taskCharge([step], 1000, prices, true).unknown, 1)
 })
 
+test('context prices count prompt and cache per step, never output or cumulative chat size', () => {
+  const model = step.model
+  const rates = { [modelKey(model)]: { input: 2, output: 5, read: 1, write: 3,
+    tiers: [{ over: 100, input: 4, output: 10, read: 2, write: 6, reasoning: 12 }] } }
+  const entry = { ...step, type: 'assistant', tokens: { input: 90, cache: { read: 6, write: 4 }, output: 20, reasoning: 10 } }
+  const long = { ...entry, tokens: { ...entry.tokens, input: 91 } }
+  assert.equal(charge(entry, rates, true).usd, 348 / 1e6)
+  assert.equal(charge(long, rates, true).usd, 720 / 1e6)
+  assert.equal(charge({ ...long, cost: 9 }, rates, true).usd, 9)
+  assert.equal(chatCharge(long, rates).usd, 350 / 1e6)
+  assert.equal(expenses({ models: [{ ...long, steps: 1 }] }, rates).usd, 720 / 1e6)
+  assert.equal(taskCharge([long], 0, rates, false).usd, 720 / 1e6)
+  assert.equal(chatCharge({}, rates, [entry, long]).usd, 348 / 1e6 + 720 / 1e6)
+})
+
 test('month lengths, leap days, year boundaries and a sparse 35-day activity window', () => {
   for (const year of [2000, 2025, 2028, 2100]) for (let m = 0; m < 12; m++) {
     const end = Date.UTC(year, m + 1, 0), cal = calendar(end, () => 0)
